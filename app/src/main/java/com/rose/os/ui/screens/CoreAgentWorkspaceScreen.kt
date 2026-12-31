@@ -1,5 +1,6 @@
 package com.rose.os.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,20 +12,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +49,8 @@ import com.rose.os.core.agents.RoseEcosystemRegistry
 import com.rose.os.core.security.UserProfile
 import com.rose.os.ui.components.AnimatedCoreOrb
 import com.rose.os.ui.components.GlassCard
+import com.rose.os.ui.components.RoseHudInput
+import com.rose.os.ui.components.VoiceWaveformBar
 import com.rose.os.ui.theme.RoseColors
 
 data class UiChatEntry(
@@ -62,66 +71,100 @@ fun CoreAgentWorkspaceScreen(
     activeUser: UserProfile,
     chatEntries: List<UiChatEntry>,
     isBusy: Boolean,
+    isListening: Boolean,
+    rmsLevel: Float,
+    speakReplies: Boolean,
+    onToggleSpeak: () -> Unit,
+    onClearChat: () -> Unit,
     configuredProviderSummary: String,
     onSendPrompt: (String) -> Unit,
     onVoiceInput: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
     val profile = registry.coreAgent(selectedCore)
     val accent = RoseColors.accentFor(selectedCore)
+
+    LaunchedEffect(chatEntries.size) {
+        if (chatEntries.isNotEmpty()) {
+            listState.animateScrollToItem(chatEntries.size - 1)
+        }
+    }
+
     val quickChips = when (selectedCore) {
-        CoreAgentId.ROSE -> listOf("Show my status", "Read screen", "Help me plan my day")
-        CoreAgentId.FRIDAY -> listOf("Open YouTube", "Open Settings", "Read screen")
-        CoreAgentId.JARVIS -> listOf("Research free AI agent frameworks on GitHub", "Design a study workflow")
-        CoreAgentId.ULTRON -> listOf("ULTRON, audit all installed integrations", "Security check external tools")
+        CoreAgentId.ROSE -> listOf("help", "status", "what do you remember", "what time is it")
+        CoreAgentId.FRIDAY -> listOf("Open Settings", "Read screen", "calculate 25 * 48", "read clipboard")
+        CoreAgentId.JARVIS -> listOf("Research free AI agent frameworks on GitHub", "Plan a student coding routine")
+        CoreAgentId.ULTRON -> listOf("ULTRON, audit all installed integrations", "learned apps")
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .padding(bottom = 74.dp)
     ) {
-        // Core Agent selector bar (unique identity per agent!)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(CoreAgentId.entries) { core ->
-                val isSelected = core == selectedCore
-                val cColor = RoseColors.accentFor(core)
-                Text(
-                    text = core.name,
-                    color = if (isSelected) Color.White else RoseColors.TextMuted,
-                    fontSize = 12.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    letterSpacing = 1.5.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (isSelected) cColor.copy(alpha = 0.28f) else RoseColors.Glass)
-                        .border(1.dp, if (isSelected) cColor else RoseColors.GlassBorder, RoundedCornerShape(20.dp))
-                        .clickable { onSelectCore(core) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+        // Core Agent identity tabs
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LazyRow(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(CoreAgentId.entries) { core ->
+                    val isSelected = core == selectedCore
+                    val cColor = RoseColors.accentFor(core)
+                    Text(
+                        text = core.name,
+                        color = if (isSelected) Color.White else RoseColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        letterSpacing = 1.4.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (isSelected) cColor.copy(alpha = 0.28f) else RoseColors.Glass)
+                            .border(1.dp, if (isSelected) cColor else RoseColors.GlassBorder, RoundedCornerShape(18.dp))
+                            .clickable { onSelectCore(core) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+            IconButton(onClick = onToggleSpeak, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    if (speakReplies) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                    contentDescription = "Toggle voice replies",
+                    tint = if (speakReplies) accent else RoseColors.TextMuted,
+                    modifier = Modifier.size(18.dp)
                 )
+            }
+            IconButton(onClick = onClearChat, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear chat", tint = RoseColors.TextMuted, modifier = Modifier.size(18.dp))
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Unique Agent Header Card
-        GlassCard(accent = accent, modifier = Modifier.fillMaxWidth()) {
+        // Tactical Core Header Card
+        GlassCard(accent = accent, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 AnimatedCoreOrb(
                     coreAgent = selectedCore,
-                    state = if (isBusy) AgentRuntimeState.EXECUTING else AgentRuntimeState.IDLE,
-                    modifier = Modifier.size(64.dp)
+                    state = if (isBusy || isListening) AgentRuntimeState.EXECUTING else AgentRuntimeState.IDLE,
+                    modifier = Modifier.size(56.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(profile.name, color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                    Text(profile.roleTitle, color = RoseColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(profile.name, color = accent, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                        Text(configuredProviderSummary, color = RoseColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Text(profile.roleTitle, color = RoseColors.TextPrimary, fontSize = 12.sp)
                     Text(
-                        "Speaker: ${activeUser.displayName} (${activeUser.role.label}) • $configuredProviderSummary",
+                        "${activeUser.displayName} • ${activeUser.role.label}",
                         color = RoseColors.TextMuted,
                         fontSize = 10.sp
                     )
@@ -131,27 +174,28 @@ fun CoreAgentWorkspaceScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        // Quick contextual chips tailored to the selected core agent
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Quick action chips (all work offline instantly!)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             items(quickChips) { prompt ->
                 Text(
                     prompt,
                     color = accent,
                     fontSize = 11.sp,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(accent.copy(alpha = 0.12f))
-                        .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                        .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                         .clickable { onSendPrompt(prompt) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
                 )
             }
         }
 
         Spacer(Modifier.height(8.dp))
 
-        // Conversation & live execution trace
+        // Conversation feed
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -164,17 +208,22 @@ fun CoreAgentWorkspaceScreen(
                 ) {
                     GlassCard(
                         accent = bubbleAccent,
-                        cornerRadius = 16.dp,
-                        modifier = Modifier.fillMaxWidth(0.9f)
+                        cornerRadius = 15.dp,
+                        modifier = Modifier.fillMaxWidth(0.92f)
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(entry.title, color = bubbleAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                                Text(entry.title, color = bubbleAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                                 if (entry.badge != null) {
-                                    Text(entry.badge, color = RoseColors.TextMuted, fontSize = 10.sp)
+                                    Text(
+                                        entry.badge,
+                                        color = if (entry.badge.contains("OK")) RoseColors.Success else RoseColors.Warning,
+                                        fontSize = 9.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
                             Spacer(Modifier.height(4.dp))
@@ -182,7 +231,7 @@ fun CoreAgentWorkspaceScreen(
                             if (entry.planSteps.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 entry.planSteps.forEach { step ->
-                                    Text("• $step", color = RoseColors.TextMuted, fontSize = 11.sp)
+                                    Text("› $step", color = RoseColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
@@ -191,28 +240,38 @@ fun CoreAgentWorkspaceScreen(
             }
         }
 
+        AnimatedVisibility(visible = isListening) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                VoiceWaveformBar(rmsLevel = rmsLevel, accent = accent)
+            }
+        }
+
         Spacer(Modifier.height(6.dp))
 
-        // Input bar
+        // Sleek HUD input row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             IconButton(
                 onClick = onVoiceInput,
                 modifier = Modifier
+                    .size(44.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(accent.copy(alpha = 0.2f))
+                    .background(accent.copy(alpha = if (isListening) 0.45f else 0.2f))
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
             ) {
-                Icon(Icons.Rounded.Mic, contentDescription = "Speak to ROSE", tint = accent)
+                Icon(Icons.Rounded.Mic, contentDescription = "Speak", tint = accent)
             }
-            OutlinedTextField(
+            RoseHudInput(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text("Ask ${profile.name} anything...", fontSize = 13.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
+                placeholder = if (isBusy) "Thinking..." else "Ask ${profile.name} (works offline too)...",
+                accent = accent,
                 modifier = Modifier.weight(1f)
             )
             IconButton(
@@ -225,8 +284,9 @@ fun CoreAgentWorkspaceScreen(
                 },
                 enabled = !isBusy && input.isNotBlank(),
                 modifier = Modifier
+                    .size(44.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(accent)
+                    .background(if (input.isNotBlank()) accent else accent.copy(alpha = 0.3f))
             ) {
                 Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = Color.White)
             }

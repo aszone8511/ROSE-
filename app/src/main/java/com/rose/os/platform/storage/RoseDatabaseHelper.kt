@@ -5,6 +5,11 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.rose.os.core.ai.LessonEntry
+import com.rose.os.core.extensions.ExtensionEntry
+import com.rose.os.core.extensions.ExtensionKind
+import com.rose.os.core.extensions.ExtensionStatus
+import com.rose.os.core.extensions.RiskLevel
+import com.rose.os.core.extensions.SecurityAuditReport
 import com.rose.os.core.security.AccessLevel
 import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.UserProfile
@@ -28,6 +33,17 @@ data class SecurityEventRecord(
     val id: Long,
     val eventType: String,
     val detail: String,
+    val timestampMs: Long
+)
+
+data class SavedChatMessage(
+    val id: Long,
+    val fromUser: Boolean,
+    val agentName: String,
+    val title: String,
+    val body: String,
+    val badge: String?,
+    val planSteps: List<String>,
     val timestampMs: Long
 )
 
@@ -88,10 +104,51 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
             )
             """.trimIndent()
         )
+        createV2Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future migrations preserved cleanly here
+        if (oldVersion < 2) {
+            createV2Tables(db)
+        }
+    }
+
+    private fun createV2Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS extensions (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                departments TEXT NOT NULL,
+                version TEXT NOT NULL,
+                status TEXT NOT NULL,
+                license TEXT NOT NULL,
+                is_free INTEGER NOT NULL,
+                description TEXT NOT NULL,
+                risk_level TEXT NOT NULL,
+                has_paid_hint INTEGER NOT NULL,
+                findings TEXT NOT NULL,
+                last_message TEXT NOT NULL,
+                stars INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_user INTEGER NOT NULL,
+                agent_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                badge TEXT,
+                plan_steps TEXT NOT NULL,
+                timestamp INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     fun addMemory(category: String, content: String): Long {
@@ -246,8 +303,123 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         return out
     }
 
+    fun saveExtensions(entries: List<ExtensionEntry>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            entries.forEach { e ->
+                val cv = ContentValues().apply {
+                    put("id", e.id)
+                    put("name", e.name)
+                    put("kind", e.kind.name)
+                    put("source_url", e.sourceUrl)
+                    put("departments", e.departmentIds.joinToString(","))
+                    put("version", e.version)
+                    put("status", e.status.name)
+                    put("license", e.license)
+                    put("is_free", if (e.isFreeOpenSource) 1 else 0)
+                    put("description", e.description)
+                    put("risk_level", e.securityReport?.riskLevel?.name ?: "MEDIUM")
+                    put("has_paid_hint", if (e.securityReport?.hasPaidDependencyHint == true) 1 else 0)
+                    put("findings", e.securityReport?.findings?.joinToString("\n").orEmpty())
+                    put("last_message", e.lastMessage)
+                    put("stars", e.stars)
+                }
+                db.insertWithOnConflict("extensions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun listExtensions(): List<ExtensionEntry> {
+        val out = mutableListOf<ExtensionEntry>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, kind, source_url, departments, version, status, license, is_free, description, risk_level, has_paid_hint, findings, last_message, stars FROM extensions",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val risk = runCatching { RiskLevel.valueOf(c.getString(10)) }.getOrDefault(RiskLevel.MEDIUM)
+                val findings = c.getString(12).split("\n").filter { it.isNotBlank() }
+                val report = SecurityAuditReport(
+                    sourceName = c.getString(1),
+                    riskLevel = risk,
+                    hasPaidDependencyHint = c.getInt(11) == 1,
+                    findings = findings
+                )
+                out.add(
+                    ExtensionEntry(
+                        id = c.getString(0),
+                        name = c.getString(1),
+                        kind = runCatching { ExtensionKind.valueOf(c.getString(2)) }.getOrDefault(ExtensionKind.GITHUB_REPO),
+                        sourceUrl = c.getString(3),
+                        departmentIds = c.getString(4).split(",").filter { it.isNotBlank() }.toSet(),
+                        version = c.getString(5),
+                        status = runCatching { ExtensionStatus.valueOf(c.getString(6)) }.getOrDefault(ExtensionStatus.DISCOVERED),
+                        license = c.getString(7),
+                        isFreeOpenSource = c.getInt(8) == 1,
+                        description = c.getString(9),
+                        securityReport = report,
+                        lastMessage = c.getString(13),
+                        stars = c.getInt(14)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun saveChatMessage(
+        fromUser: Boolean,
+        agentName: String,
+        title: String,
+        body: String,
+        badge: String?,
+        planSteps: List<String>
+    ): Long {
+        val cv = ContentValues().apply {
+            put("from_user", if (fromUser) 1 else 0)
+            put("agent_name", agentName)
+            put("title", title)
+            put("body", body)
+            put("badge", badge)
+            put("plan_steps", planSteps.joinToString("\n"))
+            put("timestamp", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("chat_messages", null, cv)
+    }
+
+    fun listChatMessages(limit: Int = 60): List<SavedChatMessage> {
+        val out = mutableListOf<SavedChatMessage>()
+        readableDatabase.rawQuery(
+            "SELECT id, from_user, agent_name, title, body, badge, plan_steps, timestamp FROM chat_messages ORDER BY id DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    SavedChatMessage(
+                        id = c.getLong(0),
+                        fromUser = c.getInt(1) == 1,
+                        agentName = c.getString(2),
+                        title = c.getString(3),
+                        body = c.getString(4),
+                        badge = c.getString(5),
+                        planSteps = c.getString(6).split("\n").filter { it.isNotBlank() },
+                        timestampMs = c.getLong(7)
+                    )
+                )
+            }
+        }
+        return out.reversed()
+    }
+
+    fun clearChatMessages() {
+        writableDatabase.delete("chat_messages", null, null)
+    }
+
     companion object {
         private const val DB_NAME = "rose_os.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

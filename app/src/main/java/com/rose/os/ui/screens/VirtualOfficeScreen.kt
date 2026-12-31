@@ -12,7 +12,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,8 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -41,67 +38,56 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rose.os.core.agents.AgentRuntimeState
 import com.rose.os.core.agents.DepartmentSpec
 import com.rose.os.core.agents.RoseEcosystemRegistry
 import com.rose.os.ui.components.GlassCard
 import com.rose.os.ui.theme.RoseColors
 
 @Composable
-fun VirtualOfficeScreen(
-    registry: RoseEcosystemRegistry
-) {
+fun VirtualOfficeScreen(registry: RoseEcosystemRegistry) {
     val statuses by registry.statusesFlow.collectAsState()
     val events by registry.eventBus.eventsFlow.collectAsState()
     var selectedDept by remember { mutableStateOf<DepartmentSpec?>(null) }
+    val textMeasurer = rememberTextMeasurer()
 
     val transition = rememberInfiniteTransition(label = "office-pulse")
     val pulse by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
         label = "packet"
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .padding(bottom = 78.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text("VIRTUAL AI OFFICE", color = RoseColors.JarvisGold, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Text("10 Departments • 100 Live Specialist Nodes • Tap any room", color = RoseColors.TextMuted, fontSize = 11.sp)
-            }
-            Text(
-                "${events.size} events",
-                color = RoseColors.FridayCyan,
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(RoseColors.Glass)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            )
+            Text("2D AI OFFICE • 10 ROOMS / 100 AGENTS", color = RoseColors.JarvisGold, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Text("${events.size} flow events", color = RoseColors.FridayCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
 
-        // Interactive 2D Architectural Floorplan
+        // Labeled interactive 2D architectural floorplan
         GlassCard(
             accent = RoseColors.JarvisGold,
-            modifier = Modifier.fillMaxWidth().height(370.dp)
+            showBrackets = true,
+            modifier = Modifier.fillMaxWidth().height(340.dp)
         ) {
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(10.dp)
+                    .padding(8.dp)
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             val cols = 2
@@ -110,14 +96,13 @@ fun VirtualOfficeScreen(
                             val cellH = size.height / rows.toFloat()
                             val col = (offset.x / cellW).toInt().coerceIn(0, cols - 1)
                             val row = (offset.y / cellH).toInt().coerceIn(0, rows - 1)
-                            val idx = row * cols + col
-                            selectedDept = registry.departments.getOrNull(idx)
+                            selectedDept = registry.departments.getOrNull(row * cols + col)
                         }
                     }
             ) {
                 val cols = 2
                 val rows = 5
-                val pad = 8f
+                val pad = 7f
                 val cellW = size.width / cols
                 val cellH = size.height / rows
                 val roomCenters = mutableMapOf<String, Offset>()
@@ -138,82 +123,71 @@ fun VirtualOfficeScreen(
                         color = accent.copy(alpha = if (isSelected) 0.24f else 0.08f),
                         topLeft = Offset(left, top),
                         size = Size(w, h),
-                        cornerRadius = CornerRadius(14f, 14f)
+                        cornerRadius = CornerRadius(12f, 12f)
                     )
                     drawRoundRect(
-                        color = accent.copy(alpha = if (isSelected) 0.95f else 0.42f),
+                        color = accent.copy(alpha = if (isSelected) 0.95f else 0.44f),
                         topLeft = Offset(left, top),
                         size = Size(w, h),
-                        cornerRadius = CornerRadius(14f, 14f),
-                        style = Stroke(width = if (isSelected) 3f else 1.5f)
+                        cornerRadius = CornerRadius(12f, 12f),
+                        style = Stroke(width = if (isSelected) 2.5f else 1.3f)
                     )
 
-                    // Draw individual agent desks/dots inside each department room
+                    // Crisp room title & agent count INSIDE each room
+                    val activeInRoom = agents.count {
+                        val s = statuses[it.id]?.state
+                        s == AgentRuntimeState.EXECUTING || s == AgentRuntimeState.THINKING
+                    }
+                    val labelLayout = textMeasurer.measure(
+                        text = "${dept.shortName.uppercase()}  ${agents.size}",
+                        style = TextStyle(color = Color.White.copy(alpha = 0.92f), fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                    )
+                    drawText(labelLayout, topLeft = Offset(left + 10f, top + 6f))
+
+                    if (activeInRoom > 0) {
+                        val badgeLayout = textMeasurer.measure(
+                            text = "● $activeInRoom LIVE",
+                            style = TextStyle(color = RoseColors.FridayCyan, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        )
+                        drawText(badgeLayout, topLeft = Offset(left + w - badgeLayout.size.width - 10f, top + 7f))
+                    }
+
+                    // Properly spaced agent dots beneath the room label
                     val dotCols = 8
-                    val startX = left + 22f
-                    val startY = top + 24f
-                    val stepX = (w - 44f) / (dotCols - 1).coerceAtLeast(1)
+                    val usableW = (w - 24f).coerceAtLeast(40f)
+                    val stepX = usableW / (dotCols - 1).coerceAtLeast(1)
+                    val startX = left + 12f
+                    val startY = top + (h * 0.56f)
                     agents.forEachIndexed { aIdx, agent ->
-                        val st = statuses[agent.id]?.state ?: com.rose.os.core.agents.AgentRuntimeState.IDLE
+                        val st = statuses[agent.id]?.state ?: AgentRuntimeState.IDLE
                         val cx = startX + (aIdx % dotCols) * stepX
-                        val cy = startY + (aIdx / dotCols) * 20f
-                        val c = RoseColors.stateColor(st)
-                        drawCircle(color = c, radius = if (st == com.rose.os.core.agents.AgentRuntimeState.IDLE) 4.8f else 6.8f, center = Offset(cx, cy))
+                        val cy = startY + (aIdx / dotCols) * 14f
+                        val c = if (st == AgentRuntimeState.IDLE) accent.copy(alpha = 0.58f) else RoseColors.stateColor(st)
+                        drawCircle(color = c, radius = if (st == AgentRuntimeState.IDLE) 4.2f else 6.2f, center = Offset(cx, cy))
                     }
                 }
 
-                // Draw live animated communication packets between recent agents/departments
-                val recent = events.takeLast(8)
-                recent.forEachIndexed { i, ev ->
+                // Live animated message packets
+                events.takeLast(8).forEachIndexed { i, ev ->
                     val fromDept = ev.fromNodeId.substringBefore("-")
                     val toDept = ev.toNodeId.substringBefore("-")
                     val start = roomCenters[fromDept] ?: Offset(size.width / 2f, 6f)
                     val end = roomCenters[toDept] ?: Offset(size.width / 2f, size.height - 6f)
-                    drawLine(
-                        color = RoseColors.stateColor(ev.state).copy(alpha = 0.25f),
-                        start = start,
-                        end = end,
-                        strokeWidth = 2f
-                    )
+                    drawLine(RoseColors.stateColor(ev.state).copy(alpha = 0.25f), start, end, strokeWidth = 1.8f)
                     val t = (pulse + i * 0.17f) % 1f
-                    val px = start.x + (end.x - start.x) * t
-                    val py = start.y + (end.y - start.y) * t
                     drawCircle(
                         color = RoseColors.stateColor(ev.state),
-                        radius = 4.5f,
-                        center = Offset(px, py)
+                        radius = 4.2f,
+                        center = Offset(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t)
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Department chips row (also tappable for clear labels!)
         if (selectedDept == null) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                items(registry.departments) { dept ->
-                    val agents = registry.subAgentsForDepartment(dept.id)
-                    val accent = Color(dept.accentHex)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(RoseColors.Glass)
-                            .border(1.dp, accent.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
-                            .clickable { selectedDept = dept }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(dept.name, color = RoseColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Core: ${dept.primaryCore.name} • ${dept.description}", color = RoseColors.TextMuted, fontSize = 10.sp, maxLines = 1)
-                        }
-                        Text("${agents.size}", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
+            Text("Tap any room above to view its live agent roster & tools.", color = RoseColors.TextMuted, fontSize = 11.sp)
         } else {
             val dept = selectedDept!!
             val accent = Color(dept.accentHex)
@@ -223,37 +197,37 @@ fun VirtualOfficeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(dept.name, color = accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text("${agents.size} specialist agents • Reports to ${dept.primaryCore.name}", color = RoseColors.TextMuted, fontSize = 11.sp)
-                }
-                Button(
-                    onClick = { selectedDept = null },
-                    colors = ButtonDefaults.buttonColors(containerColor = RoseColors.Glass)
-                ) {
-                    Text("All Rooms", fontSize = 11.sp, color = RoseColors.TextPrimary)
-                }
+                Text("${dept.name} (${agents.size})", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Clear",
+                    color = RoseColors.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable { selectedDept = null }.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                 items(agents, key = { it.id }) { agent ->
                     val st = statuses[agent.id]
-                    val stateColor = RoseColors.stateColor(st?.state ?: com.rose.os.core.agents.AgentRuntimeState.IDLE)
-                    GlassCard(accent = stateColor, cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(agent.name, color = RoseColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(st?.state?.name ?: "IDLE", color = stateColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Text(agent.role, color = RoseColors.TextMuted, fontSize = 11.sp)
+                    val stateColor = RoseColors.stateColor(st?.state ?: AgentRuntimeState.IDLE)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(RoseColors.Glass)
+                            .border(1.dp, stateColor.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(agent.name, color = RoseColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(agent.role, color = RoseColors.TextMuted, fontSize = 10.sp)
                             if (!st?.currentTask.isNullOrBlank()) {
-                                Text("Task: ${st?.currentTask}", color = accent, fontSize = 10.sp)
+                                Text("› ${st?.currentTask}", color = accent, fontSize = 10.sp)
                             }
-                            Text("Tools: ${agent.assignedTools.joinToString()}", color = RoseColors.TextMuted, fontSize = 9.sp)
                         }
+                        Text(st?.state?.name ?: "IDLE", color = stateColor, fontSize = 9.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                     }
                 }
             }

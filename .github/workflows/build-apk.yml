@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,9 +34,22 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload ROSE Debug APK
+      - name: Rename APK for direct download
+        run: cp app/build/outputs/apk/debug/app-debug.apk ROSE-OS-latest.apk
+
+      - name: Upload ROSE Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ROSE-OS-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ROSE-OS-latest.apk
           retention-days: 30
+
+      - name: Publish Direct Download Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-alpha
+          name: "ROSE OS v2.0.0-alpha2 (Direct APK)"
+          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed!"
+          files: ROSE-OS-latest.apk
+          make_latest: true

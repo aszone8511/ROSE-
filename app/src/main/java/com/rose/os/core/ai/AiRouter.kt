@@ -185,6 +185,32 @@ class AiRouter(
         )
     }
 
+    suspend fun testProvider(provider: AiProviderConfig): AiCompletionResult {
+        val isLocal = provider.baseUrl.startsWith("http://127.0.0.1") || provider.baseUrl.startsWith("http://localhost")
+        if (!isLocal && provider.apiKey.isBlank()) {
+            return AiCompletionResult(false, "API key is empty. Paste a free key first.", provider.id, provider.model, "EMPTY_KEY")
+        }
+        val start = System.currentTimeMillis()
+        val res = when (provider.type) {
+            AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(
+                provider,
+                listOf(ChatMessage("user", "Reply with exactly PONG")),
+                systemPrompt = "You are a connectivity test. Output PONG."
+            )
+            AiProviderType.GEMINI_REST -> callGemini(
+                provider,
+                listOf(ChatMessage("user", "Reply with exactly PONG")),
+                systemPrompt = "You are a connectivity test. Output PONG."
+            )
+        }
+        val ms = System.currentTimeMillis() - start
+        return if (res.success) {
+            res.copy(text = "Connected in ${ms}ms — ${res.text.take(60)}")
+        } else {
+            res.copy(text = "Failed (${ms}ms): ${res.error ?: "unknown"}")
+        }
+    }
+
     private suspend fun callOpenAiCompatible(
         provider: AiProviderConfig,
         messages: List<ChatMessage>,

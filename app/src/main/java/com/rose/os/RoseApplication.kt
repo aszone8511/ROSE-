@@ -22,6 +22,9 @@ import com.rose.os.platform.storage.SecureKeyVault
 import com.rose.os.platform.system.SystemControlBridge
 import com.rose.os.platform.termux.TermuxBridge
 import com.rose.os.platform.voice.VoiceEngine
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class RoseApplication : Application() {
     lateinit var eventBus: AgentEventBus
@@ -49,7 +52,13 @@ class RoseApplication : Application() {
     lateinit var mcpClient: McpJsonRpcClient
         private set
 
-    private val transport = UrlConnectionTransport()
+    val transport = UrlConnectionTransport()
+
+    private val _cachedProviders = MutableStateFlow<List<AiProviderConfig>>(emptyList())
+    val cachedProviders: StateFlow<List<AiProviderConfig>> = _cachedProviders.asStateFlow()
+
+    @Volatile
+    private var sharedOrchestrator: RoseOrchestrator? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -58,7 +67,11 @@ class RoseApplication : Application() {
         db = RoseDatabaseHelper(this)
         vault = SecureKeyVault(this)
         marketplace = CapabilityMarketplaceStore(seedDefaults = true)
-        selfImprovement = SelfImprovementEngine(db.listLessons())
+        val persistedExt = runCatching { db.listExtensions() }.getOrDefault(emptyList())
+        if (persistedExt.isNotEmpty()) {
+            marketplace.replaceAll(persistedExt)
+        }
+        selfImprovement = SelfImprovementEngine(runCatching { db.listLessons() }.getOrDefault(emptyList()))
         appLauncher = AppLauncherRepository(this)
         termuxBridge = TermuxBridge(this)
         systemBridge = SystemControlBridge(this)
@@ -72,10 +85,12 @@ class RoseApplication : Application() {
                     id = "owner-raza",
                     displayName = "Raza",
                     role = AccessLevel.OWNER,
-                    communicationStyle = "Calm, sharp, supportive partner inspired by JARVIS & FRIDAY"
+                    communicationStyle = "Calm, sharp, futuristic partner inspired by JARVIS & FRIDAY"
                 )
             )
         }
+
+        refreshProviderCache()
 
         RoseAccessibilityService.onAppStructureLearned = { pkg, labels ->
             val appLabel = appLauncher.appLabelForPackage(pkg)
@@ -83,24 +98,45 @@ class RoseApplication : Application() {
         }
     }
 
-    fun currentProviderConfigs(): List<AiProviderConfig> {
-        return FreeProviderPresets.defaults().map { preset ->
+    fun refreshProviderCache() {
+        val loaded = FreeProviderPresets.defaults().map { preset ->
             val savedKey = vault.getSecret("api_key_${preset.id}")
             val savedModel = vault.getString("model_${preset.id}", preset.model)
             val savedBaseUrl = vault.getString("url_${preset.id}", preset.baseUrl)
             preset.copy(apiKey = savedKey, model = savedModel, baseUrl = savedBaseUrl)
         }
+        _cachedProviders.value = loaded
+        // Rebuild orchestrator only when keys/models actually change
+        sharedOrchestrator = null
     }
 
-    fun buildOrchestrator(): RoseOrchestrator {
-        val router = AiRouter(currentProviderConfigs(), transport)
-        val executor = AndroidToolExecutor(appLauncher, termuxBridge, marketplace)
+    fun currentProviderConfigs(): List<AiProviderConfig> = _cachedProviders.value
+
+    fun readyProviderCount(): Int = _cachedProviders.value.count {
+        it.apiKey.isNotBlank()
+    }
+
+    fun persistMarketplace() {
+        runCatching { db.saveExtensions(marketplace.listAll()) }
+    }
+
+    fun orchestrator(): RoseOrchestrator {
+        sharedOrchestrator?.let { return it }
+        val router = AiRouter(_cachedProviders.value, transport)
+        val executor = AndroidToolExecutor(
+            appLauncher = appLauncher,
+            termuxBridge = termuxBridge,
+            marketplace = marketplace,
+            db = db,
+            systemBridge = systemBridge,
+            configuredAiCount = { readyProviderCount() }
+        )
         return RoseOrchestrator(
             registry = registry,
             aiRouter = router,
             toolExecutor = executor,
             selfImprovement = selfImprovement
-        )
+        ).also { sharedOrchestrator = it }
     }
 
     override fun onTerminate() {

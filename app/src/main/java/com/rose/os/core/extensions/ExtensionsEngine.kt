@@ -194,6 +194,12 @@ class CapabilityMarketplaceStore(seedDefaults: Boolean = true) {
 
     fun listAll(): List<ExtensionEntry> = entries.values.toList()
 
+    fun replaceAll(saved: List<ExtensionEntry>) {
+        if (saved.isEmpty()) return
+        entries.clear()
+        saved.forEach { entries[it.id] = it }
+    }
+
     fun history(): List<LifecycleHistoryEvent> = history.toList().reversed()
 
     fun transition(id: String, target: ExtensionStatus, reason: String): Boolean {

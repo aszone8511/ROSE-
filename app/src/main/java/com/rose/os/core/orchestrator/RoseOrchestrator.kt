@@ -105,6 +105,56 @@ class RoseOrchestrator(
             )
         }
 
+        if (lower.startsWith("tap ") || lower.startsWith("click ") || lower.startsWith("press ") && !lower.contains("back") && !lower.contains("home")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Screen tap action",
+                suggestedTool = "tap_element",
+                requiredCapability = RoseCapability.SCREEN_CONTROL
+            )
+        }
+
+        if (lower.contains("scroll down") || lower.contains("scroll forward") || lower == "scroll") {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Screen scroll action",
+                suggestedTool = "scroll_screen",
+                requiredCapability = RoseCapability.SCREEN_CONTROL
+            )
+        }
+
+        if (lower.startsWith("type ") || lower.startsWith("write into ")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Type into focused input",
+                suggestedTool = "type_text",
+                requiredCapability = RoseCapability.SCREEN_CONTROL
+            )
+        }
+
+        if (lower == "go back" || lower == "press back" || lower == "back") {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Global Back gesture",
+                suggestedTool = "press_back",
+                requiredCapability = RoseCapability.SCREEN_CONTROL
+            )
+        }
+
+        if (lower == "go home" || lower == "press home" || lower == "home screen") {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Global Home gesture",
+                suggestedTool = "press_home",
+                requiredCapability = RoseCapability.SCREEN_CONTROL
+            )
+        }
+
         if (lower.startsWith("open ") || lower.contains("launch ") || Regex("\\bopen\\s+[a-z0-9]").containsMatchIn(lower)) {
             return RoutingDecision(
                 handler = CoreAgentId.FRIDAY,
@@ -122,6 +172,96 @@ class RoseOrchestrator(
                 reason = "Screen inspection fast-path",
                 suggestedTool = "read_screen",
                 requiredCapability = RoseCapability.SCREEN_CONTROL
+            )
+        }
+
+        if (lower.contains("notification") && (lower.contains("read") || lower.contains("check") || lower.contains("show") || lower.contains("my"))) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Read recent notifications",
+                suggestedTool = "notifications_read",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.contains("read clipboard") || lower.contains("what did i copy") || lower == "clipboard") {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Read device clipboard",
+                suggestedTool = "clipboard_read",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.startsWith("remember ") || lower.startsWith("save note ") || lower.startsWith("note:")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Save long-term memory",
+                suggestedTool = "remember_fact",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.contains("what do you remember") || lower.contains("my memories") || lower.contains("show memory") || lower.contains("my notes")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Recall long-term memories",
+                suggestedTool = "recall_memory",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.contains("battery") || lower.contains("storage") || lower.contains("device status") || lower == "status" || lower == "show my status") {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Device & ROSE telemetry status",
+                suggestedTool = "device_status",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.contains("what time") || lower.contains("current time") || lower.contains("what date") || lower.contains("today's date") || lower == "time" || lower == "date") {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Local clock & date",
+                suggestedTool = "time_date",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.contains("learned apps") || lower.contains("which apps have you learned")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Inspect learned app UI maps",
+                suggestedTool = "learned_apps",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower == "help" || lower == "what can you do" || lower.contains("offline commands")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Show built-in capabilities",
+                suggestedTool = "help",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (SafeMathEvaluator.evaluate(rawPrompt) != null && Regex("[+\\-*/×÷]").containsMatchIn(rawPrompt)) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("engineering") ?: dept,
+                reason = "Offline arithmetic calculation",
+                suggestedTool = "calculate",
+                requiredCapability = RoseCapability.CHAT
             )
         }
 
@@ -343,6 +483,19 @@ class RoseOrchestrator(
                 .trim()
             mapOf("app_query" to cleaned)
         }
+        "tap_element" -> {
+            val cleaned = prompt.replace(Regex("(?i)^(tap|click|press)\\s+"), "").trim()
+            mapOf("target" to cleaned)
+        }
+        "type_text" -> {
+            val cleaned = prompt.replace(Regex("(?i)^(type|write into)\\s+"), "").trim()
+            mapOf("text" to cleaned)
+        }
+        "remember_fact" -> {
+            val cleaned = prompt.replace(Regex("(?i)^(remember(\\s+that)?|save note|note:)\\s*"), "").trim()
+            mapOf("fact" to cleaned)
+        }
+        "calculate" -> mapOf("expression" to prompt)
         "termux_run" -> mapOf("command" to prompt.substringAfter(":").trim())
         else -> mapOf("query" to prompt)
     }
