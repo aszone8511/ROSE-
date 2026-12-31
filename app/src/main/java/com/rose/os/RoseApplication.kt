@@ -2,6 +2,7 @@ package com.rose.os
 
 import android.app.Application
 import com.rose.os.core.agents.AgentEventBus
+import com.rose.os.core.agents.CoreAgentId
 import com.rose.os.core.agents.RoseEcosystemRegistry
 import com.rose.os.core.ai.AiProviderConfig
 import com.rose.os.core.ai.AiRouter
@@ -13,6 +14,9 @@ import com.rose.os.core.extensions.CapabilityMarketplaceStore
 import com.rose.os.core.extensions.GitHubRepoClient
 import com.rose.os.core.extensions.McpJsonRpcClient
 import com.rose.os.core.orchestrator.RoseOrchestrator
+import com.rose.os.core.proactive.ProactiveBriefEngine
+import com.rose.os.core.proactive.ProactiveContext
+import com.rose.os.core.proactive.ProactiveSuggestion
 import com.rose.os.core.security.AccessLevel
 import com.rose.os.core.security.UserProfile
 import com.rose.os.platform.AndroidToolExecutor
@@ -20,14 +24,23 @@ import com.rose.os.platform.accessibility.RoseAccessibilityService
 import com.rose.os.platform.launcher.AppLauncherRepository
 import com.rose.os.platform.storage.RoseDatabaseHelper
 import com.rose.os.platform.storage.SecureKeyVault
+import com.rose.os.platform.system.RoseNotificationListenerService
 import com.rose.os.platform.system.SystemControlBridge
 import com.rose.os.platform.termux.TermuxBridge
 import com.rose.os.platform.voice.VoiceEngine
+import com.rose.os.platform.workspace.WorkspaceFileStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.Calendar
 
 class RoseApplication : Application() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     lateinit var eventBus: AgentEventBus
         private set
     lateinit var registry: RoseEcosystemRegistry
@@ -46,6 +59,8 @@ class RoseApplication : Application() {
         private set
     lateinit var systemBridge: SystemControlBridge
         private set
+    lateinit var workspaceStore: WorkspaceFileStore
+        private set
     lateinit var voiceEngine: VoiceEngine
         private set
     lateinit var githubClient: GitHubRepoClient
@@ -60,6 +75,21 @@ class RoseApplication : Application() {
 
     private val _preferredProviderId = MutableStateFlow("")
     val preferredProviderId: StateFlow<String> = _preferredProviderId.asStateFlow()
+
+    private val _pendingPreviewPath = MutableStateFlow<String?>(null)
+    val pendingPreviewPath: StateFlow<String?> = _pendingPreviewPath.asStateFlow()
+
+    private val _workspaceRevision = MutableStateFlow(0)
+    val workspaceRevision: StateFlow<Int> = _workspaceRevision.asStateFlow()
+
+    @Volatile
+    var onWakeCommandReceived: ((CoreAgentId, String) -> Unit)? = null
+
+    @Volatile
+    var onWakeReplyListener: ((CoreAgentId, String) -> Unit)? = null
+
+    @Volatile
+    var onBackgroundStopCommand: (() -> Unit)? = null
 
     @Volatile
     private var sharedOrchestrator: RoseOrchestrator? = null
@@ -79,6 +109,7 @@ class RoseApplication : Application() {
         appLauncher = AppLauncherRepository(this)
         termuxBridge = TermuxBridge(this)
         systemBridge = SystemControlBridge(this)
+        workspaceStore = WorkspaceFileStore(this)
         voiceEngine = VoiceEngine(this)
         githubClient = GitHubRepoClient(transport)
         mcpClient = McpJsonRpcClient(transport)
@@ -101,6 +132,54 @@ class RoseApplication : Application() {
             val appLabel = appLauncher.appLabelForPackage(pkg)
             db.upsertLearnedApp(pkg, appLabel, labels)
         }
+    }
+
+    fun requestPreview(path: String) {
+        _workspaceRevision.value += 1
+        _pendingPreviewPath.value = path
+    }
+
+    fun consumePreviewRequest() {
+        _pendingPreviewPath.value = null
+    }
+
+    fun notifyWorkspaceChanged() {
+        _workspaceRevision.value += 1
+    }
+
+    fun dispatchWakeCommand(core: CoreAgentId, command: String) {
+        val uiListener = onWakeCommandReceived
+        if (uiListener != null) {
+            uiListener(core, command)
+            return
+        }
+        // Fallback when UI Activity is not in foreground: run directly in appScope, save to DB, speak & notify!
+        val user = runCatching { db.listUsers().firstOrNull() }.getOrNull()
+            ?: UserProfile("owner-raza", "Raza", AccessLevel.OWNER)
+        appScope.launch {
+            db.saveChatMessage(true, core.name, user.displayName.uppercase(), command, "WAKE", emptyList())
+            val res = orchestrator().handleMessage(command, user, preferredCore = core)
+            val title = "${res.routedTo.name} · ${res.department.shortName.uppercase()}"
+            val badge = if (res.ultronAudit.approved) "ULTRON OK" else "CHECK"
+            db.saveChatMessage(false, res.routedTo.name, title, res.replyText, badge, res.planSteps)
+            voiceEngine.speak(res.replyText)
+            onWakeReplyListener?.invoke(res.routedTo, res.replyText)
+        }
+    }
+
+    fun proactiveSuggestions(ownerName: String, batteryPercent: Int, freeStorageGb: Double): List<ProactiveSuggestion> {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val ctx = ProactiveContext(
+            hourOfDay = hour,
+            ownerName = ownerName,
+            batteryPercent = batteryPercent,
+            freeStorageGb = freeStorageGb,
+            readyAiProviders = readyProviderCount(),
+            unreadNotificationCount = RoseNotificationListenerService.notifications.value.size,
+            learnedAppsCount = runCatching { db.listLearnedApps().size }.getOrDefault(0),
+            topMemoryHint = runCatching { db.listMemories(1).firstOrNull()?.content }.getOrNull()
+        )
+        return ProactiveBriefEngine.buildSuggestions(ctx)
     }
 
     fun setPreferredProvider(providerId: String) {
@@ -135,7 +214,6 @@ class RoseApplication : Application() {
         val loaded = FreeProviderPresets.defaults().map { preset ->
             val savedKey = AiSanitizer.cleanApiKey(vault.getSecret("api_key_${preset.id}"))
             val savedModelRaw = AiSanitizer.cleanModelId(vault.getString("model_${preset.id}", preset.model))
-            // Auto-migrate retired v1/v2 model IDs to live Dec 2026 defaults!
             val effectiveModel = if (savedModelRaw.isBlank() || savedModelRaw in legacyRetired) preset.model else savedModelRaw
             val savedBaseUrl = AiSanitizer.cleanBaseUrl(vault.getString("url_${preset.id}", preset.baseUrl))
                 .ifBlank { preset.baseUrl }
@@ -158,20 +236,27 @@ class RoseApplication : Application() {
         runCatching { db.saveExtensions(marketplace.listAll()) }
     }
 
+    fun aiRouter(): AiRouter = AiRouter(
+        configs = _cachedProviders.value,
+        transport = transport,
+        preferredProviderId = _preferredProviderId.value.takeIf { it.isNotBlank() }
+    )
+
     fun orchestrator(): RoseOrchestrator {
         sharedOrchestrator?.let { return it }
-        val router = AiRouter(
-            configs = _cachedProviders.value,
-            transport = transport,
-            preferredProviderId = _preferredProviderId.value.takeIf { it.isNotBlank() }
-        )
+        val router = aiRouter()
         val executor = AndroidToolExecutor(
             appLauncher = appLauncher,
             termuxBridge = termuxBridge,
             marketplace = marketplace,
             db = db,
             systemBridge = systemBridge,
-            configuredAiCount = { readyProviderCount() }
+            workspaceStore = workspaceStore,
+            githubClient = githubClient,
+            onPersistMarketplace = { persistMarketplace() },
+            onOpenPreview = { requestPreview(it) },
+            configuredAiCount = { readyProviderCount() },
+            ownerName = { runCatching { db.listUsers().firstOrNull()?.displayName }.getOrNull() ?: "Raza" }
         )
         return RoseOrchestrator(
             registry = registry,

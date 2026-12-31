@@ -5,10 +5,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Tune
@@ -55,8 +58,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rose.os.core.agents.AgentRuntimeState
 import com.rose.os.core.agents.CoreAgentId
+import com.rose.os.core.proactive.ProactiveSuggestion
 import com.rose.os.platform.launcher.AppLauncherRepository
 import com.rose.os.platform.launcher.InstalledApp
 import com.rose.os.platform.storage.SecureKeyVault
@@ -86,6 +92,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeLauncherScreen(
     installedApps: List<InstalledApp>,
@@ -98,13 +105,17 @@ fun HomeLauncherScreen(
     activeAgentCount: Int,
     aiReadyCount: Int,
     isListening: Boolean,
+    wakeServiceRunning: Boolean,
     rmsLevel: Float,
     voiceError: String?,
+    proactiveHint: ProactiveSuggestion?,
     onLaunchApp: (InstalledApp) -> Unit,
     onVoiceTap: () -> Unit,
+    onToggleWakeService: () -> Unit,
     onOpenLockOverlay: () -> Unit,
     onOpenAgentChat: () -> Unit,
-    onOpenAiSetup: () -> Unit
+    onOpenAiSetup: () -> Unit,
+    onProactiveAction: (ProactiveSuggestion) -> Unit
 ) {
     var drawerExpanded by remember { mutableStateOf(false) }
     var fullGridMode by remember { mutableStateOf(false) }
@@ -123,6 +134,7 @@ fun HomeLauncherScreen(
     var clockDate by remember { mutableStateOf(dateFmt.format(Date()).uppercase()) }
 
     val icons = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -175,48 +187,74 @@ fun HomeLauncherScreen(
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         // Minimal Stark telemetry header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
-        ) {
-            Column {
-                Text(
-                    clockTime,
-                    color = RoseColors.TextPrimary,
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.Thin,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 3.sp
-                )
-                Text(clockDate, color = RoseColors.TextMuted, fontSize = 10.sp, letterSpacing = 2.sp)
-            }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LuminousBadge(
-                        text = if (aiReadyCount > 0) "AI ONLINE" else "SETUP AI",
-                        color = if (aiReadyCount > 0) RoseColors.Success else RoseColors.Warning,
-                        pulsing = aiReadyCount == 0,
-                        modifier = Modifier.clickable { onOpenAiSetup() }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column {
+                    Text(
+                        clockTime,
+                        color = RoseColors.TextPrimary,
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.Thin,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 3.sp
                     )
-                    IconButton(
-                        onClick = { showCustomizer = !showCustomizer },
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(RoseColors.Glass)
-                            .border(0.8.dp, accent.copy(alpha = 0.35f), CircleShape)
+                    Text(clockDate, color = RoseColors.TextMuted, fontSize = 10.sp, letterSpacing = 2.sp)
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        LuminousBadge(
+                            text = if (aiReadyCount > 0) "AI ONLINE" else "SETUP AI",
+                            color = if (aiReadyCount > 0) RoseColors.Success else RoseColors.Warning,
+                            modifier = Modifier.clickable { onOpenAiSetup() },
+                            pulsing = aiReadyCount == 0
+                        )
+                        IconButton(
+                            onClick = { showCustomizer = !showCustomizer },
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(RoseColors.Glass)
+                                .border(0.8.dp, accent.copy(alpha = 0.35f), CircleShape)
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "Calibrate Orb", tint = accent, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Text(
+                        "BAT ${if (batteryPercent >= 0) "$batteryPercent%" else "--"} · ${"%.1f".format(freeStorageGb.coerceAtLeast(0.0))}G · 100 NODES",
+                        color = RoseColors.TextMuted,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.5.sp
+                    )
+                }
+            }
+
+            // Proactive Whisper Pill
+            if (proactiveHint != null && !drawerExpanded && !fullGridMode) {
+                GlassCard(
+                    accent = if (aiReadyCount == 0) RoseColors.Warning else accent,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onProactiveAction(proactiveHint)
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Tune, contentDescription = "Calibrate Orb", tint = accent, modifier = Modifier.size(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(proactiveHint.title, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(proactiveHint.detail, color = RoseColors.TextMuted, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text("→", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                Text(
-                    "BAT ${if (batteryPercent >= 0) "$batteryPercent%" else "--"} · ${"%.1f".format(freeStorageGb.coerceAtLeast(0.0))}G FREE · 100 NODES",
-                    color = RoseColors.TextMuted,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.6.sp
-                )
             }
         }
 
@@ -246,7 +284,10 @@ fun HomeLauncherScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(filteredApps, key = { it.packageName }) { app ->
-                            AuraAppOrbIcon(app, icons[app.packageName], accent) { onLaunchApp(app) }
+                            AuraAppOrbIcon(app, icons[app.packageName], accent) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onLaunchApp(app)
+                            }
                         }
                     }
                 }
@@ -261,8 +302,13 @@ fun HomeLauncherScreen(
                         var accum = 0f
                         detectHorizontalDragGestures(
                             onDragEnd = {
-                                if (accum < -90f && safePage < totalPages - 1) wheelPage++
-                                else if (accum > 90f && safePage > 0) wheelPage--
+                                if (accum < -90f && safePage < totalPages - 1) {
+                                    wheelPage++
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                } else if (accum > 90f && safePage > 0) {
+                                    wheelPage--
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                                 wheelRotation = 0f
                                 accum = 0f
                             },
@@ -279,32 +325,43 @@ fun HomeLauncherScreen(
                 val ringRadiusDp = (maxSide * 0.37f).coerceIn(106.dp, 150.dp)
                 val ringRadiusPx = with(density) { (ringRadiusDp * expansion).toPx() }
 
-                // Spinnable orbital app wheel with real cached icons
                 if (expansion > 0.06f) {
                     ringApps.forEachIndexed { idx, app ->
                         val angle = (idx * 2.0 * PI / ringApps.size.coerceAtLeast(1)) - PI / 2.0 + wheelRotation
                         val ox = (cos(angle) * ringRadiusPx).roundToInt()
                         val oy = (sin(angle) * ringRadiusPx).roundToInt()
                         Box(modifier = Modifier.offset { IntOffset(ox, oy) }) {
-                            AuraAppOrbIcon(app, icons[app.packageName], accent) { onLaunchApp(app) }
+                            AuraAppOrbIcon(app, icons[app.packageName], accent) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onLaunchApp(app)
+                            }
                         }
                     }
                 }
 
-                // Stark Arc Reactor Central Core
+                // Central Reactor: Tap = bloom apps, Long-press = instant voice!
                 Box(
                     modifier = Modifier
                         .size(orbSize)
                         .clip(CircleShape)
-                        .clickable { drawerExpanded = !drawerExpanded },
+                        .combinedClickable(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                drawerExpanded = !drawerExpanded
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onVoiceTap()
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedCoreOrb(
                         coreAgent = activeCore,
-                        state = if (isListening) AgentRuntimeState.EXECUTING else coreState,
+                        state = if (isListening || wakeServiceRunning) AgentRuntimeState.EXECUTING else coreState,
+                        modifier = Modifier.fillMaxSize(),
                         glowIntensity = glowIntensity,
-                        speedMultiplier = spinSpeed,
-                        modifier = Modifier.fillMaxSize()
+                        speedMultiplier = spinSpeed
                     )
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
@@ -317,14 +374,15 @@ fun HomeLauncherScreen(
                         Text(
                             when {
                                 isListening -> "LISTENING"
+                                wakeServiceRunning -> "WAKE READY"
                                 drawerExpanded -> "RING ${safePage + 1}/$totalPages"
                                 activeAgentCount > 0 -> "$activeAgentCount ACTIVE"
-                                else -> "TAP ORB"
+                                else -> "TAP / HOLD"
                             },
                             color = accent,
-                            fontSize = 9.sp,
+                            fontSize = 8.5.sp,
                             fontFamily = FontFamily.Monospace,
-                            letterSpacing = 1.8.sp
+                            letterSpacing = 1.6.sp
                         )
                     }
                 }
@@ -353,19 +411,29 @@ fun HomeLauncherScreen(
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                AuraPillBtn(
+                    Icons.Rounded.Hearing,
+                    if (wakeServiceRunning) "Wake ON" else "Wake",
+                    if (wakeServiceRunning) RoseColors.Success else RoseColors.FridayCyan
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleWakeService()
+                }
                 AuraPillBtn(Icons.Rounded.Mic, if (isListening) "Listening" else "Speak", RoseColors.RosePrimary, onVoiceTap)
                 AuraPillBtn(
                     if (drawerExpanded) Icons.Rounded.GridView else Icons.Rounded.Apps,
-                    if (drawerExpanded) "All Apps" else "Orb Apps",
-                    RoseColors.FridayCyan
+                    if (drawerExpanded) "All" else "Apps",
+                    RoseColors.JarvisGold
                 ) { if (drawerExpanded) fullGridMode = true else drawerExpanded = true }
-                AuraPillBtn(Icons.Rounded.Lock, "Shield", RoseColors.UltronCrimson, onOpenLockOverlay)
+                AuraPillBtn(Icons.Rounded.Lock, "Lock", RoseColors.UltronCrimson, onOpenLockOverlay)
             }
             Text(
-                if (aiReadyCount == 0) "Tap SETUP AI above to connect your free cloud key" else "Tap to talk to ROSE · 100 agents standing by",
+                if (wakeServiceRunning) "Say \"Hey Jarvis\", \"Friday\", \"Ultron\", or \"Rose\" in any app"
+                else "Hold orb to speak · Tap Wake for hands-free across all apps",
                 color = RoseColors.TextMuted,
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.clickable { if (aiReadyCount == 0) onOpenAiSetup() else onOpenAgentChat() }
             )
         }
@@ -426,15 +494,15 @@ private fun AuraAppOrbIcon(app: InstalledApp, icon: ImageBitmap?, accent: Color,
 private fun AuraPillBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
             .background(Color(0xE0091020))
             .border(0.9.dp, color.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
             .clickable { onClick() }
-            .padding(horizontal = 13.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = color, modifier = Modifier.size(16.dp))
-        Text(label, color = RoseColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Icon(icon, contentDescription = label, tint = color, modifier = Modifier.size(15.dp))
+        Text(label, color = RoseColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
     }
 }

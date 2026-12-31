@@ -106,16 +106,20 @@ object SpeakerMatcher {
 data class ResponseDecision(
     val shouldRespond: Boolean,
     val reason: String,
-    val addressedAgent: String? = null
+    val addressedAgent: String? = null,
+    val commandText: String = "",
+    val isStopCommand: Boolean = false
 )
 
 class SelectiveResponseGate(
     private val wakeWord: String = "rose"
 ) {
     private val agentNames = listOf(wakeWord.lowercase(), "jarvis", "friday", "ultron")
+    private val stopWords = setOf("stop", "cancel", "abort", "quiet", "shut up", "pause", "nevermind", "never mind")
 
     fun shouldRespond(transcript: String, ambientActive: Boolean): ResponseDecision {
-        val clean = transcript.trim().lowercase()
+        val rawTrimmed = transcript.trim()
+        val clean = rawTrimmed.lowercase()
         if (clean.isBlank()) {
             return ResponseDecision(false, "Empty audio transcript")
         }
@@ -123,11 +127,30 @@ class SelectiveResponseGate(
             Regex("\\b${Regex.escape(name)}\\b").containsMatchIn(clean)
         }
         if (addressed != null) {
-            return ResponseDecision(true, "Directly addressed $addressed", addressedAgent = addressed)
+            val stripped = rawTrimmed
+                .replace(Regex("(?i)^(?:hey|ok|okay|hi|yo)?\\s*${Regex.escape(addressed)}\\b[,:\\s-]*"), "")
+                .trim()
+            val cmd = stripped.ifBlank { "" }
+            val isStop = cmd.lowercase().trimEnd('.', '!', '?') in stopWords
+            return ResponseDecision(
+                shouldRespond = true,
+                reason = "Directly addressed $addressed",
+                addressedAgent = addressed,
+                commandText = cmd,
+                isStopCommand = isStop
+            )
         }
         if (ambientActive) {
-            return ResponseDecision(true, "Active conversation window", addressedAgent = wakeWord.lowercase())
+            val isStop = clean.trimEnd('.', '!', '?') in stopWords
+            return ResponseDecision(
+                shouldRespond = true,
+                reason = "Active conversation window",
+                addressedAgent = wakeWord.lowercase(),
+                commandText = rawTrimmed,
+                isStopCommand = isStop
+            )
         }
         return ResponseDecision(false, "Background speech not addressed to ROSE")
     }
 }
+

@@ -59,7 +59,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun VirtualOfficeScreen(registry: RoseEcosystemRegistry) {
+fun VirtualOfficeScreen(
+    registry: RoseEcosystemRegistry,
+    onDispatchDeptTask: (DepartmentSpec) -> Unit = {}
+) {
     val scope = rememberCoroutineScope()
     val statuses by registry.statusesFlow.collectAsState()
     val events by registry.eventBus.eventsFlow.collectAsState()
@@ -122,7 +125,7 @@ fun VirtualOfficeScreen(registry: RoseEcosystemRegistry) {
         GlassCard(
             accent = RoseColors.JarvisGold,
             showBrackets = true,
-            modifier = Modifier.fillMaxWidth().height(348.dp)
+            modifier = Modifier.fillMaxWidth().height(332.dp)
         ) {
             Canvas(
                 modifier = Modifier
@@ -140,7 +143,6 @@ fun VirtualOfficeScreen(registry: RoseEcosystemRegistry) {
                         }
                     }
             ) {
-                // Blueprint micro-grid
                 val gridStep = 28f
                 var gx = 0f
                 while (gx < size.width) {
@@ -223,7 +225,6 @@ fun VirtualOfficeScreen(registry: RoseEcosystemRegistry) {
                     }
                 }
 
-                // Curved fiber-optic conduits with comet packets
                 events.takeLast(10).forEachIndexed { i, ev ->
                     val fromDept = ev.fromNodeId.substringBefore("-")
                     val toDept = ev.toNodeId.substringBefore("-")
@@ -249,14 +250,28 @@ fun VirtualOfficeScreen(registry: RoseEcosystemRegistry) {
         Spacer(Modifier.height(8.dp))
 
         if (selectedDept == null) {
-            Text("Tap any room bay above to inspect its live agents & tools. 'Demo Flow' previews a simulated mission.", color = RoseColors.TextMuted, fontSize = 10.5.sp)
+            Text("Tap any room bay above to inspect its live agents & dispatch a task.", color = RoseColors.TextMuted, fontSize = 10.5.sp)
         } else {
             val dept = selectedDept!!
             val accent = Color(dept.accentHex)
             val agents = registry.subAgentsForDepartment(dept.id)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("${dept.name} (${agents.size})", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                Text("Clear", color = RoseColors.TextMuted, fontSize = 11.sp, modifier = Modifier.clickable { selectedDept = null }.padding(horizontal = 8.dp, vertical = 2.dp))
+                Text("${dept.name} (${agents.size})", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Send Task →",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(accent.copy(alpha = 0.28f))
+                            .border(0.8.dp, accent, RoundedCornerShape(10.dp))
+                            .clickable { onDispatchDeptTask(dept) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                    Text("Clear", color = RoseColors.TextMuted, fontSize = 10.5.sp, modifier = Modifier.clickable { selectedDept = null }.padding(horizontal = 6.dp, vertical = 2.dp))
+                }
             }
             Spacer(Modifier.height(4.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {

@@ -12,8 +12,8 @@ android {
         applicationId = "com.rose.os"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "3.0.1-aura2"
+        versionCode = 5
+        versionName = "4.0.0-apex1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

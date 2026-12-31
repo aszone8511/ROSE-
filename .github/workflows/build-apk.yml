@@ -48,8 +48,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.1-aura2
-          name: "ROSE OS v3.0.1-aura2 — Aura Edition (Direct APK)"
-          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed! Fixes retired 2026 model IDs, adds 1-tap Smart Connect + live model pickers (OpenRouter, Gemini, Groq, NVIDIA), removes Ollama, adds full Aura OLED HUD redesign, API 33+ permission guards, and Android 13+ monochrome icon."
+          tag_name: v4.0.0-apex1
+          name: "ROSE OS v4.0.0-apex1 — APEX Edition (Direct APK)"
+          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed! New in APEX v4.0: Cross-app always-listening wake phrases (ROSE, Hey JARVIS, FRIDAY, ULTRON) with floating overlay pill & 15s follow-up window; swirling 96-particle mini-particle HUD; real-time streaming task progress card with STOP & live mid-task steering; real HTML/CSS/JS workspace file creation, auto-extraction & sandboxed in-app Live Preview (Mobile/Desktop + Code + Downloads export); bounded ReAct tool loop; Camera Vision AI Scene Analyzer; Proactive Brief Whisper Pill; Office Dept Dispatch; Galaxy focus filters."
           files: ROSE-OS-latest.apk
           make_latest: true

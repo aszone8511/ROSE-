@@ -54,6 +54,10 @@ class RoseNotificationListenerService : NotificationListenerService() {
 
         private val _notifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
         val notifications: StateFlow<List<CapturedNotification>> = _notifications.asStateFlow()
+
+        fun clear() {
+            _notifications.value = emptyList()
+        }
     }
 }
 
@@ -82,6 +86,36 @@ class SystemControlBridge(private val context: Context) {
         }
     }
 
+    fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
+
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return false
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun openOverlaySettings() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    @android.annotation.SuppressLint("BatteryLife")
+    fun openBatteryOptimizationSettings() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                android.net.Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onFailure {
+            launchSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        }
+    }
+
     fun openAccessibilitySettings() = launchSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
     fun openDefaultHomeSettings() = launchSettings(Settings.ACTION_HOME_SETTINGS)
     fun openNotificationListenerSettings() = launchSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
@@ -93,3 +127,4 @@ class SystemControlBridge(private val context: Context) {
         }
     }
 }
+

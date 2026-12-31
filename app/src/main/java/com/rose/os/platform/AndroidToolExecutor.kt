@@ -1,20 +1,29 @@
 package com.rose.os.platform
 
 import android.accessibilityservice.AccessibilityService
+import com.rose.os.core.extensions.AgentSkillParser
 import com.rose.os.core.extensions.CapabilityMarketplaceStore
+import com.rose.os.core.extensions.ExtensionEntry
+import com.rose.os.core.extensions.ExtensionKind
 import com.rose.os.core.extensions.ExtensionStatus
+import com.rose.os.core.extensions.GitHubRepoClient
 import com.rose.os.core.extensions.RiskLevel
+import com.rose.os.core.extensions.SecurityAuditor
 import com.rose.os.core.orchestrator.ExecutionOutcome
 import com.rose.os.core.orchestrator.SafeMathEvaluator
 import com.rose.os.core.orchestrator.ToolExecutor
 import com.rose.os.core.orchestrator.VerificationEvidence
+import com.rose.os.core.proactive.ProactiveBriefEngine
+import com.rose.os.core.proactive.ProactiveContext
 import com.rose.os.platform.accessibility.RoseAccessibilityService
 import com.rose.os.platform.launcher.AppLauncherRepository
 import com.rose.os.platform.storage.RoseDatabaseHelper
 import com.rose.os.platform.system.RoseNotificationListenerService
 import com.rose.os.platform.system.SystemControlBridge
 import com.rose.os.platform.termux.TermuxBridge
+import com.rose.os.platform.workspace.WorkspaceFileStore
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -24,7 +33,12 @@ class AndroidToolExecutor(
     private val marketplace: CapabilityMarketplaceStore,
     private val db: RoseDatabaseHelper,
     private val systemBridge: SystemControlBridge,
-    private val configuredAiCount: () -> Int
+    private val workspaceStore: WorkspaceFileStore,
+    private val githubClient: GitHubRepoClient,
+    private val onPersistMarketplace: () -> Unit,
+    private val onOpenPreview: (String) -> Unit,
+    private val configuredAiCount: () -> Int,
+    private val ownerName: () -> String = { "Raza" }
 ) : ToolExecutor {
 
     override suspend fun execute(toolName: String, arguments: Map<String, String>): ExecutionOutcome {
@@ -36,6 +50,90 @@ class AndroidToolExecutor(
                 } else {
                     appLauncher.launchByQuery(query)
                 }
+            }
+
+            "file_write" -> {
+                val path = arguments["path"].orEmpty().ifBlank { "index.html" }
+                val content = arguments["content"].orEmpty()
+                if (content.isBlank()) {
+                    return ExecutionOutcome(toolName, false, emptyList(), "File content cannot be empty.", "INVALID_ARGUMENT")
+                }
+                val res = workspaceStore.writeFile(path, content)
+                res.fold(
+                    onSuccess = { info ->
+                        ExecutionOutcome(
+                            toolName = toolName,
+                            claimedSuccess = true,
+                            evidence = listOf(
+                                VerificationEvidence("file_path", info.relativePath),
+                                VerificationEvidence("file_bytes", info.sizeBytes.toString())
+                            ),
+                            outputSummary = "Saved ${info.relativePath} (${info.sizeBytes} bytes) to ROSE workspace."
+                        )
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Failed to write file.", "FILE_WRITE_FAILED")
+                    }
+                )
+            }
+
+            "file_read" -> {
+                val path = arguments["path"].orEmpty()
+                val res = workspaceStore.readFile(path)
+                res.fold(
+                    onSuccess = { text ->
+                        ExecutionOutcome(
+                            toolName = toolName,
+                            claimedSuccess = true,
+                            evidence = listOf(VerificationEvidence("file_length", text.length.toString())),
+                            outputSummary = "Contents of $path:\n${text.take(1500)}"
+                        )
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Could not read file.", "FILE_NOT_FOUND")
+                    }
+                )
+            }
+
+            "file_list" -> {
+                val files = workspaceStore.listFiles()
+                val summary = if (files.isEmpty()) {
+                    "No files saved yet. Ask JARVIS: \"Build a futuristic landing page\" and ROSE will save & preview it!"
+                } else {
+                    "Saved workspace files (${files.size}):\n" +
+                        files.take(20).joinToString("\n") { "• ${it.relativePath} (${it.sizeBytes} B)" }
+                }
+                ExecutionOutcome(
+                    toolName = toolName,
+                    claimedSuccess = true,
+                    evidence = listOf(VerificationEvidence("workspace_file_count", files.size.toString())),
+                    outputSummary = summary
+                )
+            }
+
+            "preview_html" -> {
+                val requested = arguments["path"].orEmpty().trim()
+                val target = if (requested.isNotBlank()) requested else workspaceStore.latestHtmlPath().orEmpty()
+                if (target.isBlank()) {
+                    return ExecutionOutcome(
+                        toolName,
+                        false,
+                        emptyList(),
+                        "No HTML page found in your workspace yet. Ask JARVIS to create a landing page first!",
+                        "FILE_NOT_FOUND"
+                    )
+                }
+                val exists = workspaceStore.readFile(target).isSuccess
+                if (!exists) {
+                    return ExecutionOutcome(toolName, false, emptyList(), "HTML file '$target' was not found.", "FILE_NOT_FOUND")
+                }
+                onOpenPreview(target)
+                ExecutionOutcome(
+                    toolName = toolName,
+                    claimedSuccess = true,
+                    evidence = listOf(VerificationEvidence("preview_path", target)),
+                    outputSummary = "Opened live preview for $target."
+                )
             }
 
             "read_screen" -> {
@@ -114,7 +212,7 @@ class AndroidToolExecutor(
                         toolName,
                         false,
                         emptyList(),
-                        "Notification access is off. Enable it in More → Phone → Notifications.",
+                        "Notification access is off. Enable it in Studio → Phone → Notifications.",
                         "MISSING_PERMISSION"
                     )
                 }
@@ -133,6 +231,104 @@ class AndroidToolExecutor(
                 ExecutionOutcome(toolName, true, listOf(VerificationEvidence("clipboard_length", text.length.toString())), summary)
             }
 
+            "clipboard_write" -> {
+                val text = arguments["text"].orEmpty()
+                if (text.isBlank()) {
+                    ExecutionOutcome(toolName, false, emptyList(), "Nothing to copy.", "INVALID_ARGUMENT")
+                } else {
+                    systemBridge.writeClipboard("ROSE OS", text)
+                    ExecutionOutcome(toolName, true, listOf(VerificationEvidence("clipboard_written", text.length.toString())), "Copied ${text.length} character(s) to clipboard.")
+                }
+            }
+
+            "github_search" -> {
+                val query = arguments["query"].orEmpty().ifBlank { "android ai agent" }
+                val repos = githubClient.searchRepositories(query)
+                if (repos.isEmpty()) {
+                    return ExecutionOutcome(toolName, false, emptyList(), "No GitHub repos matched '$query' (or network error).", "EMPTY_RESULTS")
+                }
+                val top = repos.take(4)
+                top.forEach { repo ->
+                    val report = SecurityAuditor.audit(
+                        sourceName = repo.fullName,
+                        license = repo.license,
+                        contentSample = repo.description
+                    )
+                    marketplace.upsert(
+                        ExtensionEntry(
+                            id = "gh-${repo.fullName.replace('/', '-').lowercase()}",
+                            name = repo.fullName,
+                            kind = ExtensionKind.GITHUB_REPO,
+                            sourceUrl = repo.htmlUrl,
+                            departmentIds = setOf("engineering", "research"),
+                            version = "latest",
+                            status = ExtensionStatus.DISCOVERED,
+                            license = repo.license.ifBlank { "Verify LICENSE" },
+                            isFreeOpenSource = true,
+                            description = repo.description,
+                            securityReport = report,
+                            lastMessage = "Discovered via live GitHub search",
+                            stars = repo.stars
+                        )
+                    )
+                }
+                onPersistMarketplace()
+                val summary = "Found & audited ${top.size} GitHub repo(s) (saved as DISCOVERED in Marketplace):\n" +
+                    top.joinToString("\n") { "• ${it.fullName} (${it.stars}★ · ${it.license.ifBlank { "Verify" }})" }
+                ExecutionOutcome(toolName, true, listOf(VerificationEvidence("github_results", top.size.toString())), summary)
+            }
+
+            "create_skill" -> {
+                val rawName = arguments["name"].orEmpty().ifBlank { "custom-skill" }
+                val desc = arguments["description"].orEmpty().ifBlank { "Reusable skill created by ROSE." }
+                val body = arguments["body"].orEmpty().ifBlank { "Follow step-by-step verification." }
+                val slug = rawName.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "custom-skill" }
+                val md = AgentSkillParser.generate(
+                    name = slug,
+                    description = desc,
+                    steps = body.lines().map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf(body) }
+                )
+                val spec = AgentSkillParser.parse(md)
+                    ?: return ExecutionOutcome(toolName, false, emptyList(), "Generated SKILL.md failed validation.", "INVALID_SKILL")
+                val report = SecurityAuditor.audit(spec.name, "Apache-2.0", md)
+                marketplace.upsert(
+                    ExtensionEntry(
+                        id = "skill-$slug",
+                        name = spec.name,
+                        kind = ExtensionKind.SKILL,
+                        sourceUrl = "local://rose_workspace/skills/$slug/SKILL.md",
+                        departmentIds = setOf("engineering"),
+                        version = "1.0.0",
+                        status = ExtensionStatus.PREPARED,
+                        license = "User-authored",
+                        isFreeOpenSource = true,
+                        description = spec.description,
+                        securityReport = report,
+                        lastMessage = "Created by ROSE"
+                    )
+                )
+                workspaceStore.writeFile("skills/$slug/SKILL.md", md)
+                onPersistMarketplace()
+                ExecutionOutcome(toolName, true, listOf(VerificationEvidence("skill_id", "skill-$slug")), "Created & saved skill '${spec.name}' (PREPARED in Marketplace).")
+            }
+
+            "proactive_brief" -> {
+                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                val ctx = ProactiveContext(
+                    hourOfDay = hour,
+                    ownerName = ownerName(),
+                    batteryPercent = systemBridge.batteryPercent(),
+                    freeStorageGb = systemBridge.freeStorageGb(),
+                    readyAiProviders = configuredAiCount(),
+                    unreadNotificationCount = RoseNotificationListenerService.notifications.value.size,
+                    learnedAppsCount = db.listLearnedApps().size,
+                    topMemoryHint = db.listMemories(1).firstOrNull()?.content
+                )
+                val list = ProactiveBriefEngine.buildSuggestions(ctx)
+                val text = list.joinToString("\n") { "• ${it.title}: ${it.detail}" }
+                ExecutionOutcome(toolName, true, listOf(VerificationEvidence("brief_items", list.size.toString())), text)
+            }
+
             "device_status" -> {
                 val bat = systemBridge.batteryPercent()
                 val free = "%.1f".format(systemBridge.freeStorageGb().coerceAtLeast(0.0))
@@ -144,10 +340,10 @@ class AndroidToolExecutor(
                     ROSE OS Status:
                     • Battery: ${if (bat >= 0) "$bat%" else "Unknown"}
                     • Free storage: $free GB
-                    • AI providers ready: $aiCount (free tiers)
+                    • Cloud AI ready: $aiCount (free tiers)
                     • Accessibility: $acc | Notifications: $notif
-                    • Termux: $termux
-                    • Saved memories: ${db.listMemories(100).size} | Learned apps: ${db.listLearnedApps().size}
+                    • Termux: $termux | Saved files: ${workspaceStore.listFiles().size}
+                    • Memories: ${db.listMemories(100).size} | Learned apps: ${db.listLearnedApps().size}
                 """.trimIndent()
                 ExecutionOutcome(toolName, true, listOf(VerificationEvidence("telemetry_read", "bat=$bat,ai=$aiCount")), summary)
             }
@@ -200,17 +396,15 @@ class AndroidToolExecutor(
 
             "help" -> {
                 val summary = """
-                    Built-in commands (work offline, \$0):
-                    • Open <app> — launch any installed app
-                    • Check battery / status / time / date
-                    • Calculate 25 * 48
-                    • Remember <note> / What do you remember
-                    • Read screen / Tap <button> / Scroll down / Type <text> / Go back
-                    • Read clipboard / Read my notifications
-                    • Show me the whole structure / Open the office
-                    • ULTRON, audit all installed integrations
+                    Built-in commands (\$0, instant):
+                    • Say "Hey Jarvis", "Friday", "Ultron", or "Rose" anytime (hands-free!)
+                    • Build a landing page → auto-saves HTML/CSS/JS + opens live Preview
+                    • Show preview / List files
+                    • Open <app> · Read screen · Tap <button> · Scroll · Go back
+                    • Find github <topic> · Audit integrations · Proactive brief
+                    • Remember <note> · Battery/status · Copy <text> · Calculate 25*48
                 """.trimIndent()
-                ExecutionOutcome(toolName, true, listOf(VerificationEvidence("builtin_catalog", "12_commands")), summary)
+                ExecutionOutcome(toolName, true, listOf(VerificationEvidence("builtin_catalog", "16_commands")), summary)
             }
 
             "termux_run" -> {
@@ -248,7 +442,7 @@ class AndroidToolExecutor(
         toolName = toolName,
         claimedSuccess = false,
         evidence = emptyList(),
-        outputSummary = "Accessibility service is off. Turn on 'ROSE Screen & Action Engine' in More → Phone → Accessibility.",
+        outputSummary = "Accessibility service is off. Turn on 'ROSE Screen & Action Engine' in Studio → Phone → Accessibility.",
         error = "MISSING_PERMISSION"
     )
 }

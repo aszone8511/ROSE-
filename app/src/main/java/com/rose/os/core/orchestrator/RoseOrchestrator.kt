@@ -11,6 +11,9 @@ import com.rose.os.core.security.PermissionPolicy
 import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.UserProfile
 
+import com.rose.os.core.workspace.ExtractedWorkspaceFile
+import com.rose.os.core.workspace.WorkspaceFileExtractor
+
 data class RoutingDecision(
     val handler: CoreAgentId,
     val department: DepartmentSpec,
@@ -48,7 +51,9 @@ data class OrchestrationResult(
     val executionOutcome: ExecutionOutcome?,
     val ultronAudit: UltronAuditResult,
     val usedProvider: String? = null,
-    val needsConfirmation: Boolean = false
+    val needsConfirmation: Boolean = false,
+    val savedFiles: List<String> = emptyList(),
+    val previewHtmlPath: String? = null
 )
 
 interface ToolExecutor {
@@ -89,7 +94,8 @@ class RoseOrchestrator(
     private val permissionPolicy: PermissionPolicy = PermissionPolicy(),
     private val ultronVerifier: UltronVerifier = UltronVerifier(),
     private val selfImprovement: SelfImprovementEngine = SelfImprovementEngine(),
-    private val conversationHistory: MutableList<ChatMessage> = mutableListOf()
+    private val conversationHistory: MutableList<ChatMessage> = mutableListOf(),
+    private val enableAgenticLoop: Boolean = true
 ) {
     fun classifyIntent(rawPrompt: String): RoutingDecision {
         val lower = rawPrompt.trim().lowercase()
@@ -102,6 +108,59 @@ class RoseOrchestrator(
                 reason = "Verification, security, or audit request",
                 suggestedTool = "audit_integrations",
                 requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.contains("show preview") || lower.contains("preview it") || lower.contains("open preview") ||
+            lower.contains("show the preview") || lower.contains("preview page") || lower.contains("preview my page") ||
+            lower.contains("show me the landing page") || lower.contains("open the landing page")
+        ) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("design") ?: dept,
+                reason = "Open live HTML preview",
+                suggestedTool = "preview_html",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.contains("list files") || lower.contains("my files") || lower.contains("workspace files") || lower.contains("saved files")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "List saved ROSE workspace files",
+                suggestedTool = "file_list",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.startsWith("copy ") || lower.startsWith("copy to clipboard ")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Write text to clipboard",
+                suggestedTool = "clipboard_write",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.contains("proactive brief") || lower.contains("daily brief") || lower.contains("morning brief")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Generate proactive brief",
+                suggestedTool = "proactive_brief",
+                requiredCapability = RoseCapability.CHAT
+            )
+        }
+
+        if (lower.startsWith("find github") || lower.startsWith("search github")) {
+            return RoutingDecision(
+                handler = CoreAgentId.JARVIS,
+                department = registry.departmentById("research") ?: dept,
+                reason = "Live GitHub repository search",
+                suggestedTool = "github_search",
+                requiredCapability = RoseCapability.WEB_RESEARCH
             )
         }
 
@@ -277,7 +336,9 @@ class RoseOrchestrator(
 
         if (lower.contains("plan") || lower.contains("research") || lower.contains("compare") ||
             lower.contains("design") || lower.contains("strategy") || lower.contains("framework") ||
-            lower.contains("improve") || lower.contains("build") || lower.split(" ").size >= 10
+            lower.contains("improve") || lower.contains("build") || lower.contains("create") ||
+            lower.contains("landing") || lower.contains("website") || lower.contains("html") ||
+            lower.split(" ").size >= 10
         ) {
             return RoutingDecision(
                 handler = CoreAgentId.JARVIS,
@@ -298,9 +359,26 @@ class RoseOrchestrator(
     suspend fun handleMessage(
         prompt: String,
         speaker: UserProfile,
-        strongAuthConfirmed: Boolean = false
+        strongAuthConfirmed: Boolean = false,
+        preferredCore: CoreAgentId? = null,
+        drainSteering: () -> List<String> = { emptyList() },
+        onProgress: (TaskRunStep) -> Unit = {}
     ): OrchestrationResult {
-        val decision = classifyIntent(prompt)
+        val rawDecision = classifyIntent(prompt)
+        val decision = if (preferredCore != null && rawDecision.suggestedTool == null) {
+            rawDecision.copy(handler = preferredCore)
+        } else {
+            rawDecision
+        }
+
+        onProgress(
+            TaskRunStep(
+                id = "route",
+                label = "ROSE routed to ${decision.handler.name}",
+                status = TaskStepStatus.DONE,
+                detail = decision.department.shortName
+            )
+        )
         registry.updateAgentState(
             CoreAgentId.ROSE.nodeId,
             AgentRuntimeState.THINKING,
@@ -370,15 +448,37 @@ class RoseOrchestrator(
             "Routed to ${decision.handler.name} -> ${decision.department.shortName}"
         )
 
+        var savedFiles = mutableListOf<String>()
+        var previewPath: String? = null
         val outcome: ExecutionOutcome? = if (decision.suggestedTool != null) {
             val args = extractToolArgs(decision.suggestedTool, prompt)
             planSteps.add("Executing device tool: ${decision.suggestedTool}")
-            toolExecutor.execute(decision.suggestedTool, args)
+            onProgress(
+                TaskRunStep(
+                    id = "tool-${decision.suggestedTool}",
+                    label = "Running ${decision.suggestedTool}",
+                    status = TaskStepStatus.RUNNING,
+                    detail = decision.reason
+                )
+            )
+            val res = toolExecutor.execute(decision.suggestedTool, args)
+            if (decision.suggestedTool == "preview_html" && res.claimedSuccess) {
+                previewPath = res.evidence.firstOrNull { it.kind == "preview_path" }?.detail
+            }
+            onProgress(
+                TaskRunStep(
+                    id = "tool-${decision.suggestedTool}",
+                    label = if (res.claimedSuccess) "✓ ${decision.suggestedTool} done" else "⚠ ${decision.suggestedTool} failed",
+                    status = if (res.claimedSuccess) TaskStepStatus.DONE else TaskStepStatus.FAILED,
+                    detail = res.outputSummary.take(100)
+                )
+            )
+            res
         } else {
             null
         }
 
-        val audit = if (outcome != null) {
+        var audit = if (outcome != null) {
             registry.updateAgentState(
                 CoreAgentId.ULTRON.nodeId,
                 AgentRuntimeState.THINKING,
@@ -398,6 +498,8 @@ class RoseOrchestrator(
 
         val reply: String
         var usedProvider: String? = null
+        var finalOutcome: ExecutionOutcome? = outcome
+
         if (outcome != null) {
             if (audit.approved) {
                 reply = "${outcome.outputSummary}\n\n${audit.summary}"
@@ -419,28 +521,141 @@ class RoseOrchestrator(
                 append("You are ${decision.handler.name}, part of ROSE OS—a personal AI operating system on Android. ")
                 append("Department focus: ${decision.department.name} (${decision.department.description}). ")
                 append(permissionPolicy.stylePromptFor(speaker))
-                append(" Be honest: never claim you executed a phone action or installed a tool unless verified tool output confirms it.")
+                append(" Be honest: never claim you executed a phone action or created a file unless verified tool output confirms it.")
                 if (hints.isNotBlank()) {
                     append("\n").append(hints)
                 }
             }
-            val messages = (conversationHistory.takeLast(8) + ChatMessage("user", prompt))
-            val aiResult = aiRouter.complete(messages, systemPrompt = sysPrompt)
-            usedProvider = aiResult.providerId
-            reply = if (aiResult.success) {
-                conversationHistory.add(ChatMessage("user", prompt))
-                conversationHistory.add(ChatMessage("assistant", aiResult.text))
-                planSteps.add("AI reasoning complete via ${aiResult.providerId}")
-                aiResult.text
+
+            if (enableAgenticLoop && decision.handler == CoreAgentId.JARVIS) {
+                val loop = AgenticToolLoop(
+                    aiRouter = aiRouter,
+                    toolExecutor = toolExecutor,
+                    registry = registry,
+                    ultronVerifier = ultronVerifier,
+                    maxRounds = 4
+                )
+                val loopResult = loop.run(
+                    userPrompt = prompt,
+                    core = decision.handler,
+                    department = decision.department,
+                    systemPrompt = sysPrompt,
+                    history = conversationHistory,
+                    drainSteering = drainSteering,
+                    onProgress = onProgress
+                )
+                usedProvider = loopResult.usedProvider
+                planSteps.addAll(loopResult.planSteps)
+                audit = loopResult.lastAudit
+                finalOutcome = loopResult.toolOutcomes.lastOrNull()
+
+                // Collect files written explicitly via tool calls
+                loopResult.toolOutcomes.forEach { out ->
+                    if (out.toolName == "file_write" && out.claimedSuccess) {
+                        out.evidence.firstOrNull { it.kind == "file_path" }?.detail?.let { path ->
+                            savedFiles.add(path)
+                            if (path.endsWith(".html", true) || path.endsWith(".htm", true)) previewPath = path
+                        }
+                    }
+                    if (out.toolName == "preview_html" && out.claimedSuccess) {
+                        out.evidence.firstOrNull { it.kind == "preview_path" }?.detail?.let { previewPath = it }
+                    }
+                }
+
+                reply = if (loopResult.success) {
+                    conversationHistory.add(ChatMessage("user", prompt))
+                    conversationHistory.add(ChatMessage("assistant", loopResult.replyText))
+                    loopResult.replyText
+                } else {
+                    selfImprovement.recordFailure(
+                        prompt,
+                        loopResult.lastAudit.findings.firstOrNull() ?: "Loop failed",
+                        "Open Studio → AI Brain, paste a free cloud API key, and tap Smart Connect."
+                    )
+                    loopResult.replyText
+                }
             } else {
-                planSteps.add("AI provider unavailable: ${aiResult.error}")
-                selfImprovement.recordFailure(prompt, aiResult.error ?: "AI unavailable", "Open More → AI Brain, paste a free OpenRouter/Gemini/Groq/NVIDIA key, and tap Smart Connect.")
-                aiResult.text
+                val messages = (conversationHistory.takeLast(8) + ChatMessage("user", prompt))
+                onProgress(
+                    TaskRunStep(
+                        id = "llm-reply",
+                        label = "${decision.handler.name} thinking...",
+                        status = TaskStepStatus.RUNNING,
+                        detail = decision.department.shortName
+                    )
+                )
+                val aiResult = aiRouter.complete(messages, systemPrompt = sysPrompt)
+                usedProvider = aiResult.providerId
+                reply = if (aiResult.success) {
+                    conversationHistory.add(ChatMessage("user", prompt))
+                    conversationHistory.add(ChatMessage("assistant", aiResult.text))
+                    planSteps.add("AI reasoning complete via ${aiResult.providerId}")
+                    onProgress(
+                        TaskRunStep(
+                            id = "llm-reply",
+                            label = "Reply ready (${aiResult.latencyMs}ms)",
+                            status = TaskStepStatus.DONE,
+                            detail = aiResult.model ?: aiResult.providerId.orEmpty()
+                        )
+                    )
+                    aiResult.text
+                } else {
+                    planSteps.add("AI provider unavailable: ${aiResult.error}")
+                    onProgress(
+                        TaskRunStep(
+                            id = "llm-reply",
+                            label = "AI provider unavailable",
+                            status = TaskStepStatus.FAILED,
+                            detail = aiResult.error.orEmpty()
+                        )
+                    )
+                    selfImprovement.recordFailure(
+                        prompt,
+                        aiResult.error ?: "AI unavailable",
+                        "Open Studio → AI Brain, paste a free OpenRouter/Gemini/Groq/NVIDIA key, and tap Smart Connect."
+                    )
+                    aiResult.text
+                }
             }
+
+            // Safety net: if the LLM wrote HTML/CSS/JS markdown blocks instead of calling file_write,
+            // automatically extract and save them as real workspace files with a live preview button!
+            val extracted = WorkspaceFileExtractor.extractFromMarkdown(reply, prompt)
+            if (extracted.isNotEmpty()) {
+                val bundledHtml = extracted.firstOrNull { it.relativePath.endsWith(".html", true) }?.let { htmlFile ->
+                    WorkspaceFileExtractor.buildPreviewHtml(htmlFile.content, extracted)
+                }
+                extracted.forEach { f ->
+                    val contentToWrite = if (bundledHtml != null && f.relativePath.endsWith(".html", true)) {
+                        bundledHtml
+                    } else f.content
+                    val writeOut = toolExecutor.execute(
+                        "file_write",
+                        mapOf("path" to f.relativePath, "content" to contentToWrite)
+                    )
+                    if (writeOut.claimedSuccess) {
+                        val savedPath = writeOut.evidence.firstOrNull { it.kind == "file_path" }?.detail ?: f.relativePath
+                        if (savedPath !in savedFiles) savedFiles.add(savedPath)
+                        if (savedPath.endsWith(".html", true) || savedPath.endsWith(".htm", true)) {
+                            previewPath = savedPath
+                        }
+                        planSteps.add("Auto-saved file: $savedPath")
+                        onProgress(
+                            TaskRunStep(
+                                id = "autosave-$savedPath",
+                                label = "Saved $savedPath",
+                                status = TaskStepStatus.DONE,
+                                detail = "${contentToWrite.length} chars ready for live preview"
+                            )
+                        )
+                    }
+                }
+            }
+
             registry.updateAgentState(
                 CoreAgentId.ULTRON.nodeId,
-                if (aiResult.success) AgentRuntimeState.DONE else AgentRuntimeState.WAITING,
-                if (aiResult.success) "Response reviewed" else "Provider setup needed",
+                if (audit.approved) AgentRuntimeState.DONE else AgentRuntimeState.WAITING,
+                if (audit.approved) "Response reviewed" else "Provider setup needed",
                 1f,
                 fromNodeId = decision.handler.nodeId
             )
@@ -469,9 +684,11 @@ class RoseOrchestrator(
             activeSubAgents = assignedAgents.map { it.name },
             replyText = reply,
             planSteps = planSteps,
-            executionOutcome = outcome,
+            executionOutcome = finalOutcome,
             ultronAudit = audit,
-            usedProvider = usedProvider
+            usedProvider = usedProvider,
+            savedFiles = savedFiles.distinct(),
+            previewHtmlPath = previewPath
         )
     }
 
@@ -495,8 +712,21 @@ class RoseOrchestrator(
             val cleaned = prompt.replace(Regex("(?i)^(remember(\\s+that)?|save note|note:)\\s*"), "").trim()
             mapOf("fact" to cleaned)
         }
+        "clipboard_write" -> {
+            val cleaned = prompt.replace(Regex("(?i)^copy(\\s+to\\s+clipboard)?\\s*"), "").trim()
+            mapOf("text" to cleaned)
+        }
+        "github_search" -> {
+            val cleaned = prompt.replace(Regex("(?i)^(find|search)\\s+github(\\s+for)?\\s*"), "").trim()
+            mapOf("query" to cleaned.ifBlank { "android ai agent" })
+        }
+        "preview_html" -> {
+            val match = Regex("([a-zA-Z0-9_/-]+\\.html?)", RegexOption.IGNORE_CASE).find(prompt)?.groupValues?.getOrNull(1)
+            mapOf("path" to match.orEmpty())
+        }
         "calculate" -> mapOf("expression" to prompt)
         "termux_run" -> mapOf("command" to prompt.substringAfter(":").trim())
         else -> mapOf("query" to prompt)
     }
 }
+

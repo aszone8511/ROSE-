@@ -105,7 +105,7 @@ class UrlConnectionTransport(
         value.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ")
 
     companion object {
-        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/3.0"
+        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/4.0"
     }
 }
 
@@ -331,6 +331,159 @@ class AiRouter(
             text = "Could not connect to any configured AI model.\n\n" + errors.joinToString("\n• ", prefix = "• "),
             error = "ALL_PROVIDERS_FAILED"
         )
+    }
+
+    suspend fun analyzeImage(
+        prompt: String,
+        base64Jpeg: String,
+        mimeType: String = "image/jpeg"
+    ): AiCompletionResult {
+        val eligible = configs
+            .map {
+                it.copy(
+                    apiKey = AiSanitizer.cleanApiKey(it.apiKey),
+                    baseUrl = AiSanitizer.cleanBaseUrl(it.baseUrl),
+                    model = AiSanitizer.cleanModelId(it.model)
+                )
+            }
+            .filter { it.enabled && it.apiKey.isNotBlank() && it.baseUrl.startsWith("http") }
+            .sortedWith(
+                compareByDescending<AiProviderConfig> { it.id == preferredProviderId }
+                    .thenByDescending { it.type == AiProviderType.GEMINI_REST }
+                    .thenBy { it.priority }
+            )
+
+        if (eligible.isEmpty()) {
+            return AiCompletionResult(
+                success = false,
+                text = "Connect a free Gemini, OpenRouter, or Groq key in Studio → AI Brain to analyze camera scenes.",
+                error = "NO_PROVIDER_CONFIGURED"
+            )
+        }
+
+        val visionHints = listOf("vision", "vl", "gemma-4", "qwen3.8", "gemini-helium", "gemini-3.8", "gemini-3.5", "llama-4", "pixtral", "4o")
+        val errors = mutableListOf<String>()
+        for (provider in eligible) {
+            val allCandidates = (listOf(provider.model) + provider.fallbackModels)
+                .map { AiSanitizer.cleanModelId(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+            val ordered = allCandidates.sortedByDescending { id ->
+                val lower = id.lowercase()
+                when {
+                    visionHints.any { lower.contains(it) } -> 2
+                    provider.type == AiProviderType.GEMINI_REST -> 1
+                    else -> 0
+                }
+            }
+            for (modelId in ordered) {
+                val attempt = provider.copy(model = modelId)
+                val res = when (attempt.type) {
+                    AiProviderType.GEMINI_REST -> callGeminiVision(attempt, prompt, base64Jpeg, mimeType)
+                    AiProviderType.OPENAI_COMPATIBLE -> callOpenAiVision(attempt, prompt, base64Jpeg, mimeType)
+                }
+                if (res.success) return res
+                errors.add("${provider.displayName} [$modelId]: ${res.error}")
+                if (res.httpCode == 401 || res.httpCode == 403) break
+            }
+        }
+        return AiCompletionResult(
+            success = false,
+            text = "Vision analysis failed across configured models.\n\n" + errors.joinToString("\n• ", prefix = "• "),
+            error = "VISION_FAILED"
+        )
+    }
+
+    private suspend fun callGeminiVision(
+        provider: AiProviderConfig,
+        prompt: String,
+        base64Data: String,
+        mimeType: String
+    ): AiCompletionResult {
+        val parts = JSONArray()
+            .put(JSONObject().put("text", prompt))
+            .put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject().put("mimeType", mimeType).put("data", base64Data)
+                )
+            )
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+        val cleanModel = AiSanitizer.cleanModelId(provider.model)
+        val url = "${provider.baseUrl.trimEnd('/')}/models/$cleanModel:generateContent"
+        val headers = mapOf(
+            "User-Agent" to UrlConnectionTransport.DEFAULT_USER_AGENT,
+            "Accept" to "application/json",
+            "x-goog-api-key" to provider.apiKey
+        )
+        val start = System.currentTimeMillis()
+        val res = transport.postJson(url, headers, body.toString())
+        val latency = System.currentTimeMillis() - start
+        if (res.code !in 200..299) {
+            return AiCompletionResult(false, "", provider.id, cleanModel, AiSanitizer.diagnoseHttpError(res.code, res.body), res.code, latency)
+        }
+        return try {
+            val candidates = JSONObject(res.body).optJSONArray("candidates")
+                ?: return AiCompletionResult(false, "", provider.id, cleanModel, "No vision candidates returned.", res.code, latency)
+            val replyParts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+            val text = buildList {
+                for (i in 0 until replyParts.length()) {
+                    val p = replyParts.optJSONObject(i) ?: continue
+                    if (p.optBoolean("thought", false)) continue
+                    val t = p.optString("text")
+                    if (t.isNotBlank()) add(t)
+                }
+            }.joinToString("\n").trim()
+            if (text.isBlank()) AiCompletionResult(false, "", provider.id, cleanModel, "Gemini vision returned empty text.", res.code, latency)
+            else AiCompletionResult(true, text, provider.id, cleanModel, httpCode = res.code, latencyMs = latency)
+        } catch (e: Exception) {
+            AiCompletionResult(false, "", provider.id, cleanModel, "Unexpected Gemini vision JSON: ${e.message}", res.code, latency)
+        }
+    }
+
+    private suspend fun callOpenAiVision(
+        provider: AiProviderConfig,
+        prompt: String,
+        base64Data: String,
+        mimeType: String
+    ): AiCompletionResult {
+        val contentArr = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", prompt))
+            .put(
+                JSONObject()
+                    .put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:$mimeType;base64,$base64Data"))
+            )
+        val payload = JSONObject()
+            .put("model", provider.model)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", contentArr)))
+            .put("temperature", 0.4)
+            .toString()
+        val headers = mutableMapOf(
+            "User-Agent" to UrlConnectionTransport.DEFAULT_USER_AGENT,
+            "Accept" to "application/json",
+            "Authorization" to "Bearer ${provider.apiKey}"
+        )
+        if (provider.baseUrl.contains("openrouter.ai")) {
+            headers["HTTP-Referer"] = "https://github.com/aszone8511/ROSE-"
+            headers["X-Title"] = "ROSE OS"
+        }
+        val url = provider.baseUrl.trimEnd('/') + "/chat/completions"
+        val start = System.currentTimeMillis()
+        val res = transport.postJson(url, headers, payload)
+        val latency = System.currentTimeMillis() - start
+        if (res.code !in 200..299) {
+            return AiCompletionResult(false, "", provider.id, provider.model, AiSanitizer.diagnoseHttpError(res.code, res.body), res.code, latency)
+        }
+        return try {
+            val msgObj = JSONObject(res.body).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+            val text = msgObj.optString("content").ifBlank { msgObj.optString("reasoning_content") }.trim()
+            if (text.isBlank()) AiCompletionResult(false, "", provider.id, provider.model, "Vision model returned blank reply.", res.code, latency)
+            else AiCompletionResult(true, text, provider.id, provider.model, httpCode = res.code, latencyMs = latency)
+        } catch (e: Exception) {
+            AiCompletionResult(false, "", provider.id, provider.model, "Unexpected vision JSON: ${e.message}", res.code, latency)
+        }
     }
 
     suspend fun fetchAvailableModels(provider: AiProviderConfig): Result<List<String>> {

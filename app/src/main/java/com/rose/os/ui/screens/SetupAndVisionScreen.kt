@@ -3,10 +3,16 @@ package com.rose.os.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -58,6 +64,7 @@ import com.rose.os.core.security.SpeakerMatcher
 import com.rose.os.core.security.UserProfile
 import com.rose.os.platform.accessibility.RoseAccessibilityService
 import com.rose.os.platform.system.RoseNotificationListenerService
+import com.rose.os.platform.voice.RoseVoiceService
 import com.rose.os.ui.components.GlassCard
 import com.rose.os.ui.components.LuminousBadge
 import com.rose.os.ui.components.RoseHudInput
@@ -65,6 +72,7 @@ import com.rose.os.ui.theme.RoseColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 private enum class SetupTab(val label: String) {
     AI("AI Brain"),
@@ -79,15 +87,20 @@ fun SetupAndVisionScreen(
     activeUser: UserProfile,
     onActiveUserChanged: (UserProfile) -> Unit,
     onOpenLockOverlay: () -> Unit,
-    onStartVoiceService: () -> Unit
+    onToggleWakeService: () -> Unit,
+    onPreviewFile: (String) -> Unit,
+    onSummarizeNotifications: (String) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val accConnected by RoseAccessibilityService.isConnected.collectAsState()
     val notifConnected by RoseNotificationListenerService.isConnected.collectAsState()
+    val capturedNotes by RoseNotificationListenerService.notifications.collectAsState()
+    val wakeRunning by RoseVoiceService.serviceRunning.collectAsState()
     val preferredId by app.preferredProviderId.collectAsState()
     val cachedProviders by app.cachedProviders.collectAsState()
+    val workspaceRev by app.workspaceRevision.collectAsState()
 
     var activeTab by remember { mutableStateOf(SetupTab.AI) }
     var tick by remember { mutableIntStateOf(0) }
@@ -95,6 +108,10 @@ fun SetupAndVisionScreen(
     var smartKey by remember { mutableStateOf("") }
     var smartBusy by remember { mutableStateOf(false) }
     var showCameraPreview by remember { mutableStateOf(false) }
+    var visionPrompt by remember { mutableStateOf("Describe what you see clearly in 2-3 sentences.") }
+    var visionResult by remember { mutableStateOf<String?>(null) }
+    var visionBusy by remember { mutableStateOf(false) }
+    var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     var newGuestName by remember { mutableStateOf("") }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var testResultMap by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
@@ -126,6 +143,7 @@ fun SetupAndVisionScreen(
     val memories = remember(tick) { app.db.listMemories(20) }
     val lessons = remember(tick) { app.selfImprovement.lessons() }
     val secEvents = remember(tick) { app.db.listSecurityEvents(10) }
+    val workspaceFiles = remember(tick, workspaceRev) { app.workspaceStore.listFiles() }
 
     Column(
         modifier = Modifier
@@ -149,7 +167,6 @@ fun SetupAndVisionScreen(
         }
         Spacer(Modifier.height(8.dp))
 
-        // Clean 4-tab bar
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SetupTab.entries.forEach { tab ->
                 val sel = tab == activeTab
@@ -175,7 +192,6 @@ fun SetupAndVisionScreen(
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (activeTab) {
                 SetupTab.AI -> {
-                    // 1-Tap SMART CONNECT Hero Card
                     item {
                         GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -184,7 +200,7 @@ fun SetupAndVisionScreen(
                                     Text("AUTO-DETECT", color = RoseColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                 }
                                 Text(
-                                    "Paste any free API key (OpenRouter sk-or-..., Gemini AIza..., Groq gsk_..., NVIDIA nvapi-...). ROSE detects the provider, pulls live working models, tests latency, and saves it automatically.",
+                                    "Paste any free API key (OpenRouter sk-or-..., Gemini AIza..., Groq gsk_..., NVIDIA nvapi-...). ROSE detects the provider, fetches live working models, tests latency, and saves it automatically.",
                                     color = RoseColors.TextSecondary,
                                     fontSize = 11.sp,
                                     lineHeight = 16.sp
@@ -213,12 +229,7 @@ fun SetupAndVisionScreen(
                                                 app.saveDiscoveredModels(result.provider.id, result.availableModels)
                                             }
                                             if (result.success) {
-                                                app.saveProviderConfig(
-                                                    result.provider.id,
-                                                    result.provider.apiKey,
-                                                    result.provider.model,
-                                                    result.provider.baseUrl
-                                                )
+                                                app.saveProviderConfig(result.provider.id, result.provider.apiKey, result.provider.model, result.provider.baseUrl)
                                                 app.setPreferredProvider(result.provider.id)
                                                 smartKey = ""
                                                 testResultMap = testResultMap + (result.provider.id to (true to result.message))
@@ -245,7 +256,6 @@ fun SetupAndVisionScreen(
                         }
                     }
 
-                    // Individual verified cloud provider cards with LIVE model picker
                     items(cachedProviders.size) { idx ->
                         val preset = cachedProviders[idx]
                         val isDefault = preset.id == preferredId || (preferredId.isBlank() && preset.apiKey.isNotBlank() && idx == cachedProviders.indexOfFirst { it.apiKey.isNotBlank() })
@@ -262,9 +272,7 @@ fun SetupAndVisionScreen(
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text(preset.displayName, color = if (isDefault) RoseColors.Success else RoseColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (isDefault) {
-                                            LuminousBadge("DEFAULT", RoseColors.Success)
-                                        }
+                                        if (isDefault) LuminousBadge("DEFAULT", RoseColors.Success)
                                         if (preset.getKeyUrl.isNotBlank()) {
                                             Text(
                                                 "Get Key ↗",
@@ -279,14 +287,11 @@ fun SetupAndVisionScreen(
                                         }
                                     }
                                 }
-
                                 RoseHudInput(keyText, { keyText = it }, "Paste API key", cardAccent, isPassword = true)
                                 RoseHudInput(modelText, { modelText = it }, "Model ID (or tap Fetch Models)", cardAccent)
                                 if (preset.id == "custom-openai") {
-                                    RoseHudInput(urlText, { urlText = it }, "Base URL (e.g. https://router.huggingface.co/v1)", cardAccent)
+                                    RoseHudInput(urlText, { urlText = it }, "Base URL", cardAccent)
                                 }
-
-                                // Clickable LIVE model picker chips!
                                 if (liveModels.isNotEmpty()) {
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                         items(liveModels.take(16)) { mId ->
@@ -306,7 +311,6 @@ fun SetupAndVisionScreen(
                                         }
                                     }
                                 }
-
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StudioBtn("Fetch Models", RoseColors.JarvisGold, enabled = !busy) {
                                         busy = true
@@ -360,14 +364,8 @@ fun SetupAndVisionScreen(
                                         }
                                     }
                                 }
-
                                 if (testOutcome != null) {
-                                    Text(
-                                        testOutcome.second,
-                                        color = if (testOutcome.first) RoseColors.Success else RoseColors.Danger,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    )
+                                    Text(testOutcome.second, color = if (testOutcome.first) RoseColors.Success else RoseColors.Danger, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
@@ -378,13 +376,15 @@ fun SetupAndVisionScreen(
                     item {
                         GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("SYSTEM BRIDGES", color = RoseColors.FridayCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
+                                Text("SYSTEM BRIDGES & CROSS-APP WAKE", color = RoseColors.FridayCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                                 StatusLine("Accessibility (See & Tap)", accConnected)
                                 StatusLine("Notification Awareness", notifConnected)
                                 StatusLine("Microphone Permission", hasMicPerm)
                                 StatusLine("Camera Permission", hasCameraPerm)
+                                StatusLine("Always-Listening Wake Service", wakeRunning)
+                                StatusLine("Overlay Pill (Cross-App HUD)", app.systemBridge.canDrawOverlays())
+                                StatusLine("Battery Unrestricted", app.systemBridge.isIgnoringBatteryOptimizations())
                                 StatusLine("Termux Installed", app.termuxBridge.isTermuxInstalled())
-                                StatusLine("Termux:API Installed", app.termuxBridge.isTermuxApiInstalled())
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StudioBtn("Grant Mic/Cam", RoseColors.RosePrimary) {
                                         val perms = buildList {
@@ -396,30 +396,71 @@ fun SetupAndVisionScreen(
                                         }.toTypedArray()
                                         permLauncher.launch(perms)
                                     }
+                                    StudioBtn(if (wakeRunning) "Stop Wake" else "Start Wake", if (wakeRunning) RoseColors.UltronCrimson else RoseColors.Success) {
+                                        onToggleWakeService()
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StudioBtn("Overlay HUD", RoseColors.JarvisGold) { app.systemBridge.openOverlaySettings() }
+                                    StudioBtn("No Battery Kill", RoseColors.FridayCyan) { app.systemBridge.openBatteryOptimizationSettings() }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StudioBtn("Accessibility", RoseColors.FridayCyan) { app.systemBridge.openAccessibilitySettings() }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StudioBtn("Set Home App", RoseColors.JarvisGold) { app.systemBridge.openDefaultHomeSettings() }
-                                    StudioBtn("Notifications", RoseColors.FridayCyan) { app.systemBridge.openNotificationListenerSettings() }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StudioBtn("Wake Service", RoseColors.Success) { onStartVoiceService() }
+                                    StudioBtn("Notifications", RoseColors.FridayCyan) { app.systemBridge.openNotificationListenerSettings() }
                                     StudioBtn("Lock Overlay", RoseColors.UltronCrimson) { onOpenLockOverlay() }
+                                }
+                                Text(
+                                    "Tip: Enable 'Overlay HUD' and 'No Battery Kill' so saying \"Hey Jarvis\", \"Friday\", \"Ultron\", or \"Rose\" wakes ROSE over WhatsApp, Chrome, or Instagram. Note: some phones (Samsung/Xiaomi) play a soft mic beep on Android's built-in SpeechRecognizer.",
+                                    color = RoseColors.TextMuted,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 14.sp
+                                )
+                            }
+                        }
+                    }
+
+                    // Notification Digest Card
+                    item {
+                        GlassCard(accent = RoseColors.JarvisGold, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("NOTIFICATION DIGEST (${capturedNotes.size})", color = RoseColors.JarvisGold, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (capturedNotes.isNotEmpty()) {
+                                            StudioBtn("Summarize AI", RoseColors.FridayCyan) {
+                                                val text = capturedNotes.take(10).joinToString("\n") { "- ${it.title}: ${it.text}" }
+                                                onSummarizeNotifications("Summarize these phone notifications briefly and highlight anything urgent:\n$text")
+                                            }
+                                            StudioBtn("Clear", RoseColors.UltronCrimson) { RoseNotificationListenerService.clear() }
+                                        }
+                                    }
+                                }
+                                if (capturedNotes.isEmpty()) {
+                                    Text(if (notifConnected) "No alerts captured yet." else "Enable Notification Awareness above to digest alerts.", color = RoseColors.TextMuted, fontSize = 10.5.sp)
+                                } else {
+                                    capturedNotes.take(5).forEach { n ->
+                                        Text("• ${n.title}: ${n.text}", color = RoseColors.TextPrimary, fontSize = 10.5.sp, maxLines = 2)
+                                    }
                                 }
                             }
                         }
                     }
+
+                    // Live Camera Vision AI Card (CameraX ImageCapture -> AiRouter.analyzeImage!)
                     item {
                         GlassCard(accent = RoseColors.RosePrimary, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("CAMERA VISION PREVIEW", color = RoseColors.RosePrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("CAMERA VISION AI", color = RoseColors.RosePrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     StudioBtn(if (showCameraPreview) "Hide" else "Open", RoseColors.RosePrimary, enabled = hasCameraPerm) {
                                         showCameraPreview = !showCameraPreview
                                     }
                                 }
                                 if (!hasCameraPerm) {
-                                    Text("Tap 'Grant Mic/Cam' above to enable live preview.", color = RoseColors.TextMuted, fontSize = 11.sp)
+                                    Text("Tap 'Grant Mic/Cam' above to enable live camera analysis.", color = RoseColors.TextMuted, fontSize = 11.sp)
                                 } else if (showCameraPreview) {
                                     AndroidView(
                                         modifier = Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(12.dp)),
@@ -429,14 +470,70 @@ fun SetupAndVisionScreen(
                                             future.addListener({
                                                 val provider = future.get()
                                                 val preview = Preview.Builder().build().also { it.surfaceProvider = pv.surfaceProvider }
+                                                val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+                                                imageCaptureRef = capture
                                                 runCatching {
                                                     provider.unbindAll()
-                                                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview)
+                                                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
                                                 }
                                             }, ContextCompat.getMainExecutor(ctx))
                                             pv
                                         }
                                     )
+                                    RoseHudInput(visionPrompt, { visionPrompt = it }, "Ask about the camera scene...", RoseColors.RosePrimary)
+                                    StudioBtn(
+                                        if (visionBusy) "Analyzing..." else "Analyze Scene",
+                                        RoseColors.FridayCyan,
+                                        enabled = !visionBusy && imageCaptureRef != null
+                                    ) {
+                                        val capture = imageCaptureRef ?: return@StudioBtn
+                                        visionBusy = true
+                                        visionResult = null
+                                        statusNote = "Capturing frame for vision AI..."
+                                        capture.takePicture(
+                                            ContextCompat.getMainExecutor(context),
+                                            object : ImageCapture.OnImageCapturedCallback() {
+                                                override fun onCaptureSuccess(image: ImageProxy) {
+                                                    scope.launch {
+                                                        val b64 = withContext(Dispatchers.IO) {
+                                                            try {
+                                                                val buf = image.planes[0].buffer
+                                                                val bytes = ByteArray(buf.remaining())
+                                                                buf.get(bytes)
+                                                                val rawBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+                                                                val maxSide = 768f
+                                                                val scale = (maxSide / maxOf(rawBmp.width, rawBmp.height)).coerceAtMost(1f)
+                                                                val scaled = if (scale < 1f) {
+                                                                    Bitmap.createScaledBitmap(rawBmp, (rawBmp.width * scale).toInt(), (rawBmp.height * scale).toInt(), true)
+                                                                } else rawBmp
+                                                                val out = ByteArrayOutputStream()
+                                                                scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                                                                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                                            } finally {
+                                                                image.close()
+                                                            }
+                                                        }
+                                                        if (b64 == null) {
+                                                            visionResult = "Could not decode camera frame."
+                                                            statusNote = "Camera decode failed."
+                                                        } else {
+                                                            val res = app.aiRouter().analyzeImage(visionPrompt.ifBlank { "Describe this image." }, b64, "image/jpeg")
+                                                            visionResult = if (res.success) "${res.text}\n(${res.model} · ${res.latencyMs}ms)" else res.text
+                                                            statusNote = if (res.success) "Scene analyzed!" else (res.error ?: "Vision failed")
+                                                        }
+                                                        visionBusy = false
+                                                    }
+                                                }
+                                                override fun onError(exception: ImageCaptureException) {
+                                                    visionResult = "Capture failed: ${exception.message}"
+                                                    visionBusy = false
+                                                }
+                                            }
+                                        )
+                                    }
+                                    visionResult?.let {
+                                        Text(it, color = RoseColors.TextPrimary, fontSize = 11.sp, lineHeight = 16.sp)
+                                    }
                                 }
                             }
                         }
@@ -524,8 +621,50 @@ fun SetupAndVisionScreen(
                 }
 
                 SetupTab.MEMORY -> {
+                    // Saved Workspace Files (created HTML/CSS/JS pages & skills!)
                     item {
-                        GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
+                        GlassCard(accent = RoseColors.JarvisGold, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("WORKSPACE FILES (${workspaceFiles.size})", color = RoseColors.JarvisGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                if (workspaceFiles.isEmpty()) {
+                                    Text("Ask JARVIS in Talk: \"Build a dark sci-fi landing page\" — ROSE will save real files here & preview them!", color = RoseColors.TextMuted, fontSize = 10.5.sp)
+                                } else {
+                                    workspaceFiles.take(15).forEach { f ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(f.relativePath, color = RoseColors.TextPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                                Text("${f.sizeBytes} bytes", color = RoseColors.TextMuted, fontSize = 9.5.sp)
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                if (f.isHtml) {
+                                                    StudioBtn("Preview", RoseColors.FridayCyan) { onPreviewFile(f.relativePath) }
+                                                }
+                                                StudioBtn("Save↓", RoseColors.Success) {
+                                                    val res = app.workspaceStore.exportToDownloads(f.relativePath)
+                                                    statusNote = res.fold(
+                                                        onSuccess = { "Exported to $it" },
+                                                        onFailure = { it.message ?: "Export failed" }
+                                                    )
+                                                }
+                                                StudioBtn("Del", RoseColors.UltronCrimson) {
+                                                    app.workspaceStore.deleteFile(f.relativePath)
+                                                    app.notifyWorkspaceChanged()
+                                                    tick++
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        GlassCard(accent = RoseColors.FridayCyan, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("TERMUX SAFE SELF-EDIT BRANCH", color = RoseColors.FridayCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 Text(app.termuxBridge.selfEditScript(), color = RoseColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -536,6 +675,7 @@ fun SetupAndVisionScreen(
                             }
                         }
                     }
+
                     item {
                         GlassCard(accent = RoseColors.UltronCrimson, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -579,6 +719,6 @@ private fun StudioBtn(label: String, color: Color, enabled: Boolean = true, onCl
             .background(if (enabled) color.copy(alpha = 0.24f) else RoseColors.Glass)
             .border(0.9.dp, if (enabled) color.copy(alpha = 0.7f) else RoseColors.GlassBorder, RoundedCornerShape(11.dp))
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 9.dp, vertical = 6.dp)
     )
 }

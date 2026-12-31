@@ -56,45 +56,71 @@ import com.rose.os.ui.theme.RoseColors
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
-private data class DeepStar(val x: Float, val y: Float, val r: Float, val speed: Float, val alpha: Float, val warm: Boolean)
+private data class MiniParticle(
+    val baseAngle: Float,
+    val baseRadiusFrac: Float,
+    val driftSpeed: Float,
+    val orbitSpeed: Float,
+    val sizePx: Float,
+    val alpha: Float,
+    val phaseOffset: Float,
+    val isSpark: Boolean,
+    val isWhite: Boolean
+)
 
+/**
+ * APEX v4 kinetic mini-particle background: replaces plain dots with 96 swirling micro-particles,
+ * velocity trails, diamond sparks, constellation filaments, and state-reactive vortex physics.
+ */
 @Composable
 fun SciFiBackdrop(
     accent: Color,
-    speedMultiplier: Float = 1f,
     modifier: Modifier = Modifier,
+    speedMultiplier: Float = 1f,
+    isActive: Boolean = false,
+    isListening: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val stars = remember {
-        val rng = Random(3030)
-        List(44) {
-            DeepStar(
-                x = rng.nextFloat(),
-                y = rng.nextFloat(),
-                r = 0.9f + rng.nextFloat() * 2.1f,
-                speed = 0.03f + rng.nextFloat() * 0.14f,
-                alpha = 0.10f + rng.nextFloat() * 0.36f,
-                warm = rng.nextBoolean()
+    val particles = remember {
+        val rng = Random(4040)
+        List(96) { idx ->
+            MiniParticle(
+                baseAngle = rng.nextFloat() * (2f * PI.toFloat()),
+                baseRadiusFrac = 0.08f + rng.nextFloat() * 0.92f,
+                driftSpeed = 0.35f + rng.nextFloat() * 0.95f,
+                orbitSpeed = (if (rng.nextBoolean()) 1f else -1f) * (0.20f + rng.nextFloat() * 0.72f),
+                sizePx = if (idx % 7 == 0) 2.8f + rng.nextFloat() * 1.4f else 1.0f + rng.nextFloat() * 1.6f,
+                alpha = 0.14f + rng.nextFloat() * 0.56f,
+                phaseOffset = rng.nextFloat() * (2f * PI.toFloat()),
+                isSpark = idx % 11 == 0,
+                isWhite = rng.nextFloat() > 0.62f
             )
         }
     }
-    val transition = rememberInfiniteTransition(label = "aura-bg")
+    val effectiveSpeed = (speedMultiplier * when {
+        isListening -> 1.85f
+        isActive -> 1.55f
+        else -> 1f
+    }).coerceAtLeast(0.4f)
+
+    val transition = rememberInfiniteTransition(label = "apex-particles")
     val phase by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 1f,
+        targetValue = (2f * PI.toFloat()),
         animationSpec = infiniteRepeatable(
-            tween(durationMillis = (28000 / speedMultiplier.coerceAtLeast(0.4f)).toInt(), easing = LinearEasing),
+            tween(durationMillis = (26000 / effectiveSpeed).toInt(), easing = LinearEasing),
             RepeatMode.Restart
         ),
-        label = "bg-phase"
+        label = "p-phase"
     )
     val scan by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(8200, easing = LinearEasing), RepeatMode.Restart),
         label = "scanline"
     )
 
@@ -103,52 +129,105 @@ fun SciFiBackdrop(
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.20f), Color(0xFF060B16), RoseColors.Void),
-                    radius = 1380f
+                    colors = listOf(accent.copy(alpha = if (isActive || isListening) 0.25f else 0.18f), Color(0xFF050A14), RoseColors.Void),
+                    radius = 1420f
                 )
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val c = Offset(size.width / 2f, size.height * 0.43f)
+            val maxR = hypot(size.width, size.height) * 0.56f
 
-            // Secondary subtle atmospheric nebula bloom at bottom edge
+            // Subtle atmospheric bloom
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(accent.copy(alpha = 0.09f), Color.Transparent),
-                    center = Offset(size.width * 0.5f, size.height * 0.96f),
-                    radius = size.width * 0.85f
+                    listOf(accent.copy(alpha = if (isListening) 0.14f else 0.08f), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.94f),
+                    radius = size.width * 0.88f
                 ),
-                radius = size.width * 0.85f,
-                center = Offset(size.width * 0.5f, size.height * 0.96f)
+                radius = size.width * 0.88f,
+                center = Offset(size.width * 0.5f, size.height * 0.94f)
             )
 
-            // Precision astrolabe hairline rings engraved into OLED space
-            drawCircle(accent.copy(alpha = 0.065f), radius = size.minDimension * 0.46f, center = c, style = Stroke(1f))
-            drawCircle(accent.copy(alpha = 0.04f), radius = size.minDimension * 0.72f, center = c, style = Stroke(0.8f))
-            drawCircle(Color.White.copy(alpha = 0.025f), radius = size.minDimension * 0.96f, center = c, style = Stroke(0.6f))
+            // Delicate engraved astrolabe rings
+            drawCircle(accent.copy(alpha = 0.06f), radius = size.minDimension * 0.44f, center = c, style = Stroke(1f))
+            drawCircle(accent.copy(alpha = 0.035f), radius = size.minDimension * 0.72f, center = c, style = Stroke(0.8f))
 
-            // Subtle sweeping radar scanline
+            // Listening acoustic pulse wave
+            if (isListening) {
+                val waveT = (phase / (2f * PI.toFloat())) * 3f % 1f
+                drawCircle(
+                    color = accent.copy(alpha = (1f - waveT) * 0.28f),
+                    radius = size.minDimension * (0.20f + waveT * 0.65f),
+                    center = c,
+                    style = Stroke(1.8f)
+                )
+            }
+
+            // Sweeping subtle scan band
             val sy = scan * size.height
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, accent.copy(alpha = 0.045f), Color.Transparent),
-                    startY = sy - 50f,
-                    endY = sy + 50f
+                    colors = listOf(Color.Transparent, accent.copy(alpha = 0.038f), Color.Transparent),
+                    startY = sy - 42f,
+                    endY = sy + 42f
                 ),
-                topLeft = Offset(0f, sy - 50f),
-                size = Size(size.width, 100f)
+                topLeft = Offset(0f, sy - 42f),
+                size = Size(size.width, 84f)
             )
 
-            // Drifting parallax starfield
-            stars.forEach { s ->
-                val py = ((s.y + phase * s.speed) % 1f) * size.height
-                val px = (s.x + sin(phase * 2 * PI + s.y * 5).toFloat() * 0.008f) * size.width
-                val dotColor = if (s.warm) Color.White else accent
-                drawCircle(
-                    color = dotColor.copy(alpha = s.alpha * (0.65f + 0.35f * sin(phase * 6 * PI + s.x * 12).toFloat())),
-                    radius = s.r,
-                    center = Offset(px.coerceIn(0f, size.width), py)
+            // Compute live positions of the mini-particle swarm
+            val livePositions = ArrayList<Offset>(28)
+            val pull = if (isActive) 0.08f * sin(phase * 2f) else 0f
+
+            particles.forEachIndexed { idx, p ->
+                val ang = p.baseAngle + phase * p.orbitSpeed
+                val breathe = 1f + 0.07f * sin(phase * p.driftSpeed * 2f + p.phaseOffset) - pull
+                val r = p.baseRadiusFrac * maxR * breathe
+                val px = c.x + cos(ang) * r
+                val py = c.y + sin(ang) * r * (if (isActive) 0.96f else 1.04f)
+                if (px < -12f || px > size.width + 12f || py < -12f || py > size.height + 12f) return@forEachIndexed
+
+                val twinkle = 0.55f + 0.45f * sin(phase * 3f + p.phaseOffset)
+                val pColor = (if (p.isWhite) Color.White else accent).copy(alpha = (p.alpha * twinkle).coerceIn(0.05f, 0.88f))
+                val pos = Offset(px, py)
+
+                if (idx < 28) livePositions.add(pos)
+
+                // Micro velocity trail along orbital tangent
+                val trailLen = (if (isActive || isListening) 11f else 6.5f) * p.driftSpeed
+                val tx = px + sin(ang) * trailLen * (if (p.orbitSpeed >= 0f) 1f else -1f)
+                val ty = py - cos(ang) * trailLen * (if (p.orbitSpeed >= 0f) 1f else -1f)
+                drawLine(
+                    color = pColor.copy(alpha = pColor.alpha * 0.45f),
+                    start = Offset(tx, ty),
+                    end = pos,
+                    strokeWidth = (p.sizePx * 0.58f).coerceAtLeast(0.7f),
+                    cap = StrokeCap.Round
                 )
+
+                if (p.isSpark) {
+                    // Tiny diamond/cross luminous spark fleck
+                    val s = p.sizePx * 1.45f
+                    drawLine(pColor, Offset(px - s, py), Offset(px + s, py), strokeWidth = 1f, cap = StrokeCap.Round)
+                    drawLine(pColor, Offset(px, py - s), Offset(px, py + s), strokeWidth = 1f, cap = StrokeCap.Round)
+                } else {
+                    drawCircle(color = pColor, radius = p.sizePx, center = pos)
+                }
+            }
+
+            // Ultra-faint neural constellation filaments between nearby particles
+            val linkDist = if (isActive) 138f else 108f
+            for (i in livePositions.indices) {
+                val a = livePositions[i]
+                for (j in i + 1 until livePositions.size) {
+                    val b = livePositions[j]
+                    val d = hypot(a.x - b.x, a.y - b.y)
+                    if (d < linkDist) {
+                        val fade = (1f - d / linkDist) * (if (isActive) 0.22f else 0.12f)
+                        drawLine(accent.copy(alpha = fade), a, b, strokeWidth = 0.8f)
+                    }
+                }
             }
         }
         content()
@@ -180,7 +259,6 @@ fun GlassCard(
                 shape = shape
             )
             .drawBehind {
-                // Top specular glass sheen
                 drawRect(
                     brush = Brush.verticalGradient(
                         listOf(Color.White.copy(alpha = 0.045f), Color.Transparent),
@@ -210,8 +288,8 @@ fun GlassCard(
 fun LuminousBadge(
     text: String,
     color: Color,
-    pulsing: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pulsing: Boolean = false
 ) {
     val transition = rememberInfiniteTransition(label = "led")
     val alpha by transition.animateFloat(
@@ -343,15 +421,15 @@ fun VoiceWaveformBar(
 }
 
 /**
- * 4-layer volumetric Stark Arc Reactor orb with distinct geometry for ROSE, FRIDAY, JARVIS, and ULTRON.
+ * 4-layer volumetric Stark Arc Reactor orb with orbiting mini energy sparks & distinct core geometries.
  */
 @Composable
 fun AnimatedCoreOrb(
     coreAgent: CoreAgentId,
     state: AgentRuntimeState,
+    modifier: Modifier = Modifier,
     glowIntensity: Float = 0.9f,
-    speedMultiplier: Float = 1f,
-    modifier: Modifier = Modifier
+    speedMultiplier: Float = 1f
 ) {
     val primary = RoseColors.accentFor(coreAgent)
     val secondary = RoseColors.secondaryFor(coreAgent)
@@ -360,6 +438,16 @@ fun AnimatedCoreOrb(
         AgentRuntimeState.THINKING -> 1.7f
         AgentRuntimeState.ERROR -> 2.0f
         else -> 1f
+    }
+    val sparks = remember(coreAgent) {
+        val rng = Random(coreAgent.ordinal * 997 + 17)
+        List(26) {
+            Triple(
+                rng.nextFloat() * 360f,
+                0.76f + rng.nextFloat() * 0.44f,
+                (1.1f + rng.nextFloat() * 2.1f) * if (rng.nextBoolean()) 1f else -1f
+            )
+        }
     }
     val transition = rememberInfiniteTransition(label = "reactor")
     val spin by transition.animateFloat(
@@ -383,23 +471,42 @@ fun AnimatedCoreOrb(
 
     Canvas(modifier = modifier) {
         val c = Offset(size.width / 2f, size.height / 2f)
-        val r = size.minDimension * 0.43f
+        val r = size.minDimension * 0.42f
 
         // 1. Volumetric outer plasma bloom
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(primary.copy(alpha = 0.45f * glowIntensity), primary.copy(alpha = 0.14f * glowIntensity), Color.Transparent),
+                listOf(primary.copy(alpha = 0.44f * glowIntensity), primary.copy(alpha = 0.14f * glowIntensity), Color.Transparent),
                 center = c,
-                radius = r * 1.48f * pulse
+                radius = r * 1.50f * pulse
             ),
-            radius = r * 1.48f * pulse,
+            radius = r * 1.50f * pulse,
             center = c
         )
 
-        // 2. Outer calibrated hairline compass
+        // 2. Orbiting mini energy spark swarm around the reactor
+        sparks.forEachIndexed { idx, (startDeg, radMul, speedMul) ->
+            val deg = (startDeg + spin * speedMul) * PI / 180.0
+            val sr = r * radMul * (0.97f + 0.04f * sin(deg * 2.0).toFloat())
+            val sx = c.x + cos(deg).toFloat() * sr
+            val sy = c.y + sin(deg).toFloat() * sr
+            val sc = if (idx % 3 == 0) Color.White else if (idx % 2 == 0) secondary else primary
+            val sAlpha = (0.35f + 0.55f * ((sin(deg * 3.0) + 1.0) * 0.5)).toFloat()
+            val tailDeg = deg - (0.14 * speedMul)
+            drawLine(
+                color = sc.copy(alpha = sAlpha * 0.45f),
+                start = Offset(c.x + cos(tailDeg).toFloat() * sr, c.y + sin(tailDeg).toFloat() * sr),
+                end = Offset(sx, sy),
+                strokeWidth = 1.5f,
+                cap = StrokeCap.Round
+            )
+            drawCircle(sc.copy(alpha = sAlpha), radius = if (idx % 5 == 0) 2.6f else 1.6f, center = Offset(sx, sy))
+        }
+
+        // 3. Outer calibrated hairline compass
         drawCircle(primary.copy(alpha = 0.22f), radius = r * 1.02f, center = c, style = Stroke(1f))
 
-        // 3. Unique geometric turbine blades per core agent
+        // 4. Unique geometric turbine blades per core agent
         when (coreAgent) {
             CoreAgentId.ULTRON -> {
                 val path = Path()
@@ -425,7 +532,6 @@ fun AnimatedCoreOrb(
                 for (i in 0 until 2) {
                     drawArc(primary.copy(alpha = 0.95f), startAngle = spin + i * 180f, sweepAngle = 115f, useCenter = false, style = Stroke(5f, cap = StrokeCap.Round))
                 }
-                // Tactical crosshair lines
                 val ch = r * 1.08f
                 drawLine(secondary.copy(alpha = 0.45f), Offset(c.x - ch, c.y), Offset(c.x - r * 0.65f, c.y), 1.8f)
                 drawLine(secondary.copy(alpha = 0.45f), Offset(c.x + r * 0.65f, c.y), Offset(c.x + ch, c.y), 1.8f)
@@ -433,14 +539,13 @@ fun AnimatedCoreOrb(
                 drawLine(secondary.copy(alpha = 0.45f), Offset(c.x, c.y + r * 0.65f), Offset(c.x, c.y + ch), 1.8f)
             }
             CoreAgentId.ROSE -> {
-                // Organic counter-rotating harmonic petal arcs
                 drawArc(primary.copy(alpha = 0.92f), startAngle = spin, sweepAngle = 155f, useCenter = false, style = Stroke(5.5f, cap = StrokeCap.Round))
                 drawArc(secondary.copy(alpha = 0.72f), startAngle = -spin * 1.25f + 40f, sweepAngle = 128f, useCenter = false, style = Stroke(3.2f, cap = StrokeCap.Round))
                 drawArc(primary.copy(alpha = 0.48f), startAngle = spin * 1.7f + 200f, sweepAngle = 90f, useCenter = false, style = Stroke(2.2f, cap = StrokeCap.Round))
             }
         }
 
-        // 4. Precision orbital tick ring
+        // 5. Precision orbital tick ring
         val ticks = 24
         for (i in 0 until ticks) {
             val deg = (i * 360f / ticks) + spin * 0.18f
@@ -455,19 +560,19 @@ fun AnimatedCoreOrb(
             )
         }
 
-        // 5. Incandescent plasma core with inner specular iris
+        // 6. Incandescent plasma core
         drawCircle(
             brush = Brush.radialGradient(
                 listOf(Color.White.copy(alpha = 0.95f), secondary.copy(alpha = 0.8f), primary, primary.copy(alpha = 0.10f)),
                 center = c,
-                radius = r * 0.56f * pulse
+                radius = r * 0.54f * pulse
             ),
-            radius = r * 0.56f * pulse,
+            radius = r * 0.54f * pulse,
             center = c
         )
         drawCircle(
             color = Color.White.copy(alpha = 0.45f),
-            radius = r * 0.46f * pulse,
+            radius = r * 0.44f * pulse,
             center = c,
             style = Stroke(1f)
         )

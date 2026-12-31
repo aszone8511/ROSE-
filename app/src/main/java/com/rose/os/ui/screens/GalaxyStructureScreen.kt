@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -63,7 +66,8 @@ private data class ZNode(
     val scale: Float,
     val radius: Float,
     val color: Color,
-    val glow: Boolean
+    val glow: Boolean,
+    val dimmed: Boolean
 )
 
 @Composable
@@ -77,6 +81,7 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var autoOrbit by remember { mutableStateOf(true) }
     var showLabels by remember { mutableStateOf(true) }
+    var focusedDeptId by remember { mutableStateOf<String?>(null) }
 
     val transition = rememberInfiniteTransition(label = "galaxy-aura")
     val orbitAngle by transition.animateFloat(
@@ -87,15 +92,48 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
     )
     val effectiveYaw = yawOffset + if (autoOrbit) orbitAngle else 0f
 
+    val allStates = registry.subAgents.map { statuses[it.id]?.state ?: AgentRuntimeState.IDLE }
+    val countExec = allStates.count { it == AgentRuntimeState.EXECUTING }
+    val countThink = allStates.count { it == AgentRuntimeState.THINKING }
+    val countDone = allStates.count { it == AgentRuntimeState.DONE }
+    val countErr = allStates.count { it == AgentRuntimeState.ERROR }
+    val countIdle = allStates.count { it == AgentRuntimeState.IDLE }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
                 Text("NEURAL GALAXY · 114 NODES", color = RoseColors.NeuralViolet, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-                Text("Z-buffered 3D orbit · drag anywhere to spin", color = RoseColors.TextMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                Text("Z-buffered 3D orbit · drag to spin · filter dept", color = RoseColors.TextMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 GalaxyToggle(if (showLabels) "Labels" else "Clean", showLabels, RoseColors.FridayCyan) { showLabels = !showLabels }
                 GalaxyToggle(if (autoOrbit) "Orbit" else "Pause", autoOrbit, RoseColors.RosePrimary) { autoOrbit = !autoOrbit }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // Live operational status pills
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            item { StatusCountPill("IDLE", countIdle, RoseColors.TextMuted) }
+            item { StatusCountPill("THINK", countThink, RoseColors.JarvisGold) }
+            item { StatusCountPill("EXEC", countExec, RoseColors.FridayCyan) }
+            item { StatusCountPill("DONE", countDone, RoseColors.Success) }
+            item { StatusCountPill("ERR", countErr, RoseColors.UltronCrimson) }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // Department focus filter chips
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            item {
+                GalaxyToggle("ALL", focusedDeptId == null, RoseColors.NeuralViolet) { focusedDeptId = null }
+            }
+            items(registry.departments, key = { it.id }) { dept ->
+                val sel = focusedDeptId == dept.id
+                GalaxyToggle(dept.shortName, sel, Color(dept.accentHex)) {
+                    focusedDeptId = if (sel) null else dept.id
+                }
             }
         }
 
@@ -119,7 +157,6 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val baseRadius = size.minDimension * 0.42f * zoom
 
-                // Orbital reference ellipses
                 drawOval(
                     color = RoseColors.RosePrimary.copy(alpha = 0.09f),
                     topLeft = Offset(center.x - baseRadius * 0.36f, center.y - baseRadius * 0.36f * sin(tilt).coerceAtLeast(0.25f)),
@@ -142,6 +179,7 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                     return Triple(center.x + rotX * scale, center.y + py * scale, pz to scale)
                 }
 
+                val focusedDept = focusedDeptId?.let { registry.departmentById(it) }
                 val nodes = mutableListOf<ZNode>()
                 val posMap = mutableMapOf<String, Offset>()
                 val edges = mutableListOf<Triple<Offset, Offset, Color>>()
@@ -149,7 +187,7 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                 val (rx, ry, rMeta) = project(0f, 0f, 0f)
                 val rosePos = Offset(rx, ry)
                 posMap[CoreAgentId.ROSE.nodeId] = rosePos
-                nodes.add(ZNode(CoreAgentId.ROSE.nodeId, "ROSE", rx, ry, rMeta.first, rMeta.second, 13f, RoseColors.RosePrimary, true))
+                nodes.add(ZNode(CoreAgentId.ROSE.nodeId, "ROSE", rx, ry, rMeta.first, rMeta.second, 13f, RoseColors.RosePrimary, true, false))
 
                 registry.coreAgents.forEachIndexed { idx, core ->
                     val angle = idx * (2 * PI / 3.0)
@@ -158,8 +196,9 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                     val p = Offset(cx, cy)
                     posMap[core.id.nodeId] = p
                     val c = RoseColors.accentFor(core.id)
-                    edges.add(Triple(rosePos, p, c.copy(alpha = 0.55f)))
-                    nodes.add(ZNode(core.id.nodeId, core.name, cx, cy, cm.first, cm.second, 9.5f, c, true))
+                    val isDim = focusedDept != null && focusedDept.primaryCore != core.id
+                    edges.add(Triple(rosePos, p, c.copy(alpha = if (isDim) 0.14f else 0.58f)))
+                    nodes.add(ZNode(core.id.nodeId, core.name, cx, cy, cm.first, cm.second, 9.5f, c, !isDim, isDim))
                 }
 
                 registry.departments.forEachIndexed { dIdx, dept ->
@@ -171,8 +210,9 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                     posMap[dept.id] = dp
                     val dColor = Color(dept.accentHex)
                     val parent = posMap[dept.primaryCore.nodeId] ?: rosePos
-                    edges.add(Triple(parent, dp, dColor.copy(alpha = 0.30f)))
-                    nodes.add(ZNode(dept.id, dept.shortName, dx, dy, dm.first, dm.second, 7.2f, dColor, true))
+                    val isDim = focusedDept != null && focusedDept.id != dept.id
+                    edges.add(Triple(parent, dp, dColor.copy(alpha = if (isDim) 0.06f else if (focusedDept?.id == dept.id) 0.85f else 0.30f)))
+                    nodes.add(ZNode(dept.id, dept.shortName, dx, dy, dm.first, dm.second, if (focusedDept?.id == dept.id) 9.2f else 7.2f, dColor, !isDim, isDim))
 
                     val subs = registry.subAgentsForDepartment(dept.id)
                     subs.forEachIndexed { sIdx, sub ->
@@ -186,15 +226,23 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                         val sp = Offset(sx, sy)
                         posMap[sub.id] = sp
                         val st = statuses[sub.id]?.state ?: AgentRuntimeState.IDLE
-                        edges.add(Triple(dp, sp, dColor.copy(alpha = 0.11f)))
-                        nodes.add(ZNode(sub.id, null, sx, sy, sm.first, sm.second, if (st == AgentRuntimeState.IDLE) 3.2f else 5.4f, if (st == AgentRuntimeState.IDLE) dColor else RoseColors.stateColor(st), st != AgentRuntimeState.IDLE))
+                        edges.add(Triple(dp, sp, dColor.copy(alpha = if (isDim) 0.025f else 0.16f)))
+                        nodes.add(
+                            ZNode(
+                                sub.id,
+                                if (focusedDept?.id == dept.id && sIdx < 4) sub.name.take(12) else null,
+                                sx, sy, sm.first, sm.second,
+                                if (st == AgentRuntimeState.IDLE) (if (focusedDept?.id == dept.id) 4.4f else 3.1f) else 5.6f,
+                                if (st == AgentRuntimeState.IDLE) dColor else RoseColors.stateColor(st),
+                                !isDim && (st != AgentRuntimeState.IDLE || focusedDept?.id == dept.id),
+                                isDim
+                            )
+                        )
                     }
                 }
 
-                // Structural edges
                 edges.forEach { (a, b, color) -> drawLine(color, a, b, strokeWidth = 1.2f) }
 
-                // Live event arcs
                 events.takeLast(12).forEach { ev ->
                     val a = posMap[ev.fromNodeId]
                     val b = posMap[ev.toNodeId]
@@ -203,9 +251,9 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                     }
                 }
 
-                // Depth-sorted Z-buffer render: far nodes dim, near nodes razor sharp!
                 nodes.sortedByDescending { it.depth }.forEach { node ->
-                    val depthAlpha = (0.35f + 0.65f * ((node.scale - 0.5f) / 0.9f)).coerceIn(0.28f, 1f)
+                    val baseAlpha = (0.35f + 0.65f * ((node.scale - 0.5f) / 0.9f)).coerceIn(0.28f, 1f)
+                    val depthAlpha = if (node.dimmed) baseAlpha * 0.18f else baseAlpha
                     val pos = Offset(node.x, node.y)
                     val r = node.radius * node.scale
                     if (node.glow) {
@@ -223,7 +271,7 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                     if (node.id == CoreAgentId.ROSE.nodeId) {
                         drawCircle(Color.White.copy(alpha = 0.9f), radius = r * 0.42f, center = pos)
                     }
-                    if (showLabels && node.label != null) {
+                    if (showLabels && node.label != null && !node.dimmed) {
                         val isCore = node.id in setOf("rose", "friday", "jarvis", "ultron")
                         val layout = textMeasurer.measure(
                             node.label,
@@ -255,15 +303,32 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
 }
 
 @Composable
+private fun StatusCountPill(label: String, count: Int, color: Color) {
+    Text(
+        "$label $count",
+        color = if (count > 0) color else RoseColors.TextMuted,
+        fontSize = 9.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(color.copy(alpha = if (count > 0) 0.14f else 0.05f))
+            .border(0.7.dp, color.copy(alpha = if (count > 0) 0.55f else 0.2f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    )
+}
+
+@Composable
 private fun GalaxyToggle(label: String, active: Boolean, color: Color, onClick: () -> Unit) {
     Text(
         label,
         color = if (active) Color.White else RoseColors.TextMuted,
-        fontSize = 10.sp,
+        fontSize = 9.5.sp,
         modifier = Modifier
             .clip(RoundedCornerShape(11.dp))
+            .background(if (active) color.copy(alpha = 0.22f) else Color.Transparent)
             .border(0.8.dp, if (active) color else RoseColors.GlassBorder, RoundedCornerShape(11.dp))
             .clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     )
 }

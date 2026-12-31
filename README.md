@@ -1,31 +1,38 @@
-# ROSE OS — Aura Edition (`v3.0.0-aura1`)
+# ROSE OS — APEX Edition (`v4.0.0-apex1`)
 
 **Project ROSE** is a free, open-source, phone-first Android AI assistant, **circular home screen launcher**, and **biometric lock screen overlay** — built with **Kotlin + Jetpack Compose + Material 3** (`minSdk 26`, `targetSdk 35`) and **zero paid dependencies**.
 
 ---
 
-## What Changed in `v3.0.0-aura1` (Major Fix + Redesign)
+## What's New in `v4.0.0-apex1` (APEX Edition)
 
-### Fixed Why API Keys Failed to Connect
-Every previous hardcoded model ID had been retired or replaced by late 2026:
-- OpenRouter's `meta-llama/llama-3.3-70b-instruct:free` → replaced with **`openrouter/free`** (live auto-router across free models) + live **`Fetch Models`** chip selector!
-- Google Gemini's `gemini-2.0-flash` → replaced with **`gemini-helium`** (`gemini-3.8-flash`, `gemini-3.5-flash-lite` fallbacks), sent safely via **`x-goog-api-key`** header, filtering `thought: true` parts!
-- Groq's `llama-3.3-70b-versatile` (shut down Aug 16, 2026) → replaced with **`openai/gpt-oss-120b`** (`openai/gpt-oss-20b`, `qwen/qwen3.8-27b` fallbacks)!
-- Added **NVIDIA NIM** (`nvapi-`) and **Custom OpenAI-Compatible** endpoints (`router.huggingface.co/v1`, etc.).
-- **Removed all offline/local Ollama presets completely** (cloud-only AI models per user request!).
-- Added **Smart Connect** (`Studio → AI Brain`): paste *any* key (`sk-or-...`, `AIza...`, `gsk_...`, `nvapi-...`) → auto-detects provider, strips whitespace/`Bearer `, fetches live active models, pings with `User-Agent`, diagnoses exact HTTP errors (`401`/`402`/`403`/`404`/`429`/`503`), verifies Keystore roundtrip, and saves!
+### Hands-Free Cross-App Wake-Word Voice (`ROSE`, `JARVIS`, `FRIDAY`, `ULTRON`)
+- **Always-Listening Foreground Mic Service** (`RoseVoiceService`) keeps listening **even while you're using other apps** (WhatsApp, Instagram, Chrome, etc.) — no need to tap the mic button every time!
+- Supports wake phrases for all 4 core agents: **`Hey Rose`**, **`Hey Jarvis`**, **`Hey Friday`**, **`Hey Ultron`** — and routes your spoken command directly to that agent.
+- **15-second active conversation follow-up window** after ROSE replies so you can talk naturally back and forth.
+- **Floating Cross-App Overlay HUD Pill** (optional overlay permission) + **high-priority live reply notifications** + TTS speech with echo avoidance + notification bar `Pause`/`Stop` controls.
 
-### Aura Cinema HUD Redesign
-- True OLED Void (`#020408`) backdrop with astrolabe rings, sweeping radar scanline, and parallax micro-starfield.
-- **Smooth 550ms atmospheric color cross-fading** across the entire OS as you switch between **ROSE**, **FRIDAY**, **JARVIS**, and **ULTRON**, each with unique multi-layer **Stark Arc Reactor** geometry.
-- **Aura Circular Home Launcher** with spinnable real-icon orbital app wheel, full grid + search, persistent reactor calibration, and live `AI ONLINE` / `SETUP AI` LED pill.
-- **Talk Workspace** with live **Model Switcher Pill**, **streaming typewriter reveal**, collapsible **ULTRON verification trace**, and one-tap **Fix AI Connection** link.
-- **Blueprint 2D Virtual Office** with curved fiber-optic comet conduits, glowing glass bays, live counts, and a clearly labeled `Demo Flow` simulator.
-- **Z-Buffered 3D Neural Galaxy** displaying all **114 nodes** (`1 ROSE + 3 Core + 10 Departments + 100 Sub-Agents`) with orbital ellipses and depth-faded labels.
-- **Biometric Iris Lock Overlay** with sweeping laser scanline alongside Android's hardware lock.
+### Live Progress Stream + Interrupt & Mid-Task Steering
+- **Never wait in the dark**: long multi-step tasks stream real-time progress steps (`◌ Running`, `✓ Verified`, `⇄ Steered`, `⚠ Check`) with an elapsed timer right inside the Talk feed!
+- **Input & mic stay unlocked while busy**: type or speak new instructions *mid-task* to **steer** the running agent live, or tap **`STOP`** / say `"Jarvis stop"` to halt immediately.
+
+### Real File Creation + Auto-Extraction + Sandboxed Live HTML Preview
+- Built-in workspace tools: **`file_write`**, **`file_read`**, **`file_list`**, **`preview_html`**, **`clipboard_write`**, **`github_search`**, **`create_skill`**, **`proactive_brief`**.
+- **Automatic HTML/CSS/JS extraction**: when you ask ROSE to build a landing page or website, even if a free model replies with markdown code blocks instead of calling `file_write`, ROSE automatically saves the real files into `rose_workspace/`, bundles linked CSS/JS, and attaches **`👁 Live Preview`** + **`↓ Downloads`** buttons right in the chat bubble!
+- Full-screen **Sandboxed Live WebView Preview** with **Mobile / Desktop toggle**, **Code / Preview toggle**, **Reload**, **Copy Code**, and **Save to Downloads (`Downloads/ROSE/`)**.
+
+### Mini Luminous Particle HUD + APEX Intelligence Upgrades
+- **96-particle swirling mini-particle field** (replaces plain dots) with velocity trails, diamond sparks, constellation filaments, and state-reactive vortex/listening waves, plus orbiting micro-sparks around each core's Arc Reactor.
+- **Bounded ReAct Tool Loop** (`AgenticToolLoop`) with `ULTRON` verification on every tool call.
+- **Camera Vision AI** (`Studio → Phone`): capture a real CameraX photo and analyze it via `AiRouter.analyzeImage(...)` (Gemini / OpenRouter / Groq vision-capable free models).
+- **Proactive Whisper Pill** on Home + **Notification Digest** (`Summarize AI` / `Clear`).
+- **Blueprint 2D Office** **`Send Task →`** department dispatch + **3D Neural Galaxy** live status pills & department focus chips + haptic feedback.
+
+### Cloud AI Connection (`v3.0` Fix Preserved — Zero Ollama)
+- 1-tap **Smart Connect** (`Studio → AI Brain`) auto-detects **OpenRouter** (`openrouter/free`), **Google Gemini** (`gemini-helium`), **Groq** (`openai/gpt-oss-120b`), **NVIDIA NIM**, and **Custom OpenAI-compatible** APIs, fetches live models, verifies connectivity, and stores keys encrypted in Android Keystore. *(All offline/local Ollama presets remain removed as requested.)*
 
 ---
 
 ## Direct APK Download (No Laptop, No Unzip!)
 
-Download **`ROSE-OS-latest.apk`** directly from [GitHub Releases](https://github.com/aszone8511/ROSE-/releases/latest) and read **[docs/BEGINNER_GUIDE.md](docs/BEGINNER_GUIDE.md)** for the 3-tap setup.
+Download **`ROSE-OS-latest.apk`** directly from [GitHub Releases](https://github.com/aszone8511/ROSE-/releases/latest) and read **[docs/BEGINNER_GUIDE.md](docs/BEGINNER_GUIDE.md)** for the 2-minute setup.

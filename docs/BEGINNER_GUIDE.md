@@ -1,4 +1,4 @@
-# ROSE OS — Beginner Setup Guide (`v3.0.0-aura1`)
+# ROSE OS — Beginner Setup Guide (`v4.0.0-apex1`)
 
 Welcome, Raza! This guide takes 2 minutes directly on your Android phone (zero laptop, \$0 budget).
 
@@ -15,38 +15,51 @@ Welcome, Raza! This guide takes 2 minutes directly on your Android phone (zero l
 ## Step 2: Connect a Free Cloud AI Key in 1 Tap (`Smart Connect`)
 
 1. Pick **any one** free provider and copy your API key:
-   - **OpenRouter (Recommended — auto-routes free models):** `https://openrouter.ai/keys` (key starts with `sk-or-`)
-   - **Google Gemini (Free tier):** `https://aistudio.google.com/apikey` (key starts with `AIza`)
-   - **Groq (Super fast free tier):** `https://console.groq.com/keys` (key starts with `gsk_`)
-   - **NVIDIA NIM (Free endpoints):** `https://build.nvidia.com/settings/api-keys` (key starts with `nvapi-`)
+   - **OpenRouter (Recommended — auto-routes free models):** `https://openrouter.ai/keys` (starts with `sk-or-`)
+   - **Google Gemini (Free tier + Vision):** `https://aistudio.google.com/apikey` (starts with `AIza`)
+   - **Groq (Super fast free tier):** `https://console.groq.com/keys` (starts with `gsk_`)
+   - **NVIDIA NIM (Free endpoints):** `https://build.nvidia.com/settings/api-keys` (starts with `nvapi-`)
 2. Open **ROSE OS → Studio → AI Brain**.
 3. Paste your key into **⚡ SMART CONNECT** and tap **Connect**.
-4. ROSE automatically:
-   - Detects which provider the key belongs to
-   - Cleans accidental spaces or `"Bearer "` prefixes
-   - Fetches the **live list of active models** directly from the provider
-   - Tests the connection and saves it encrypted inside Android Keystore!
-
-If a provider ever changes its model name later, tap **`Fetch Models`** inside that provider's card and pick a new active model chip!
+4. ROSE automatically detects the provider, cleans stray spaces or `"Bearer "`, fetches live active models, tests latency, and saves encrypted in Android Keystore.
 
 *(Note: All local/offline Ollama presets were removed as requested—AI reasoning uses free cloud APIs only.)*
 
 ---
 
-## Step 3: Optional Phone Permissions (`Studio → Phone`)
+## Step 3: Turn On Hands-Free Cross-App Wake Word (`Studio → Phone`)
 
-- **Grant Mic/Cam:** Enables voice commands, voice enrollment, and Camera Vision preview.
-- **Accessibility:** Enables FRIDAY to read visible screen elements, learn app layouts, tap buttons, scroll, type, and press Back/Home.
-- **Set Home App:** Lets you select **ROSE OS** as your default home screen launcher.
-- **Notifications:** Lets ROSE read recent notifications on request.
-- **Lock Overlay:** Opens the futuristic iris-scanner overlay alongside your phone's real fingerprint/PIN lock.
+1. Tap **`Grant Mic/Cam`** (accept Microphone, Camera, and Notifications).
+2. Tap **`Start Wake`** (or the **`Wake`** pill on the Home screen!).
+3. Optional but recommended for talking **while using other apps** (WhatsApp, Chrome, Instagram):
+   - Tap **`Overlay HUD`** → allow ROSE to display over other apps so a sleek floating reply pill appears on screen.
+   - Tap **`No Battery Kill`** → allow unrestricted battery so Android won't stop the listener in the background.
+4. Now just say:
+   - **`"Hey Jarvis, build a dark sci-fi landing page"`**
+   - **`"Friday, open YouTube"`**
+   - **`"Ultron, audit all integrations"`**
+   - **`"Rose, what do you remember"`**
+   - **`"Jarvis stop"`** (cancels an active task anytime!)
+
+After ROSE finishes speaking, you have a **15-second follow-up window** to keep talking without repeating the wake phrase.
+
+*(Honest Android note: On some OEM phones like Samsung or Xiaomi, Android's built-in `SpeechRecognizer` plays a soft beep between listening cycles. You can tap Pause/Stop anytime in the persistent notification bar.)*
 
 ---
 
-## Step 4: Quick Things to Try
+## Step 4: Create & Preview Real Websites / Files
 
-- **Tap the Center Orb** → spin the orbital wheel of your **real Android app icons**.
-- **Switch `ROSE / FRIDAY / JARVIS / ULTRON`** inside **Talk** → watch the entire OS glow, reactor geometry, and atmosphere morph!
-- **Say `Open the office`** → tap **`Demo Flow`** to watch all 10 department bays and 100 agents coordinate live.
-- **Say `Show me the whole structure`** → spin the Z-buffered **3D Neural Galaxy** of all 114 nodes.
-- **Open `World → Marketplace`** → search real GitHub repositories, test MCP endpoints, or create validated `SKILL.md` skills.
+1. In **Talk** (or by voice), say: **`"Build a futuristic portfolio landing page"`**.
+2. Watch the **Live Progress Card** stream each step as it runs — you can type/speak updates *while it works* to steer it!
+3. When done, tap **`👁 Live Preview`** right inside the reply bubble (or say **`"Show preview"`** anytime).
+4. Inside Live Preview you can toggle **Mobile / Desktop**, view **Code**, **Copy**, or tap **`↓ Downloads`** to save straight to `Downloads/ROSE/`!
+5. Revisit all past files anytime in **Studio → Memory → Workspace Files**.
+
+---
+
+## Step 5: Explore More
+
+- **Camera Vision AI:** `Studio → Phone → CAMERA VISION AI → Open → Analyze Scene`
+- **2D Blueprint Office:** Say **`Open the office`**, tap any bay, and tap **`Send Task →`**
+- **3D Neural Galaxy:** Say **`Show me the whole structure`**, check live status pills & tap department focus chips
+- **Orb Home Launcher:** Tap the orb to spin real app icons · **Hold the orb** for instant voice · Set ROSE as Home App in `Studio → Phone → Set Home App`
