@@ -82,15 +82,7 @@ class TermuxBridge(private val context: Context) {
         cd ~/ROSE-
         git fetch origin
         git checkout -b $branchName
-        # Now edit files with AntiGem / Antigravity / Claude, then verify:
+        # Edit files with AntiGem / Antigravity / Claude, then verify:
         gradle testDebugUnitTest
-    """.trimIndent()
-
-    fun ollamaSetupScript(): String = """
-        # Optional 100% free offline AI brain on Termux
-        pkg update -y && pkg install -y git cmake clang
-        # Install ollama or llama.cpp from Termux packages / GitHub
-        # Then in ROSE Settings -> AI Providers, keep Local Ollama at:
-        # http://127.0.0.1:11434/v1
     """.trimIndent()
 }

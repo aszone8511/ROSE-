@@ -71,6 +71,7 @@ import com.rose.os.platform.launcher.InstalledApp
 import com.rose.os.platform.storage.SecureKeyVault
 import com.rose.os.ui.components.AnimatedCoreOrb
 import com.rose.os.ui.components.GlassCard
+import com.rose.os.ui.components.LuminousBadge
 import com.rose.os.ui.components.RoseHudInput
 import com.rose.os.ui.components.VoiceWaveformBar
 import com.rose.os.ui.theme.RoseColors
@@ -95,6 +96,7 @@ fun HomeLauncherScreen(
     batteryPercent: Int,
     freeStorageGb: Double,
     activeAgentCount: Int,
+    aiReadyCount: Int,
     isListening: Boolean,
     rmsLevel: Float,
     voiceError: String?,
@@ -102,16 +104,17 @@ fun HomeLauncherScreen(
     onVoiceTap: () -> Unit,
     onOpenLockOverlay: () -> Unit,
     onOpenAgentChat: () -> Unit,
-    onOpenWorld: () -> Unit
+    onOpenAiSetup: () -> Unit
 ) {
     var drawerExpanded by remember { mutableStateOf(false) }
     var fullGridMode by remember { mutableStateOf(false) }
     var showCustomizer by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var wheelPage by remember { mutableIntStateOf(0) }
+    var wheelRotation by remember { mutableFloatStateOf(0f) }
 
     var ringScale by remember { mutableFloatStateOf(vault.getString("orb_scale", "1.0").toFloatOrNull() ?: 1f) }
-    var glowIntensity by remember { mutableFloatStateOf(vault.getString("orb_glow", "0.9").toFloatOrNull() ?: 0.9f) }
+    var glowIntensity by remember { mutableFloatStateOf(vault.getString("orb_glow", "0.95").toFloatOrNull() ?: 0.95f) }
     var spinSpeed by remember { mutableFloatStateOf(vault.getString("orb_speed", "1.0").toFloatOrNull() ?: 1f) }
 
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -139,24 +142,18 @@ fun HomeLauncherScreen(
     val totalPages = ((filteredApps.size + pageSize - 1) / pageSize).coerceAtLeast(1)
     val safePage = wheelPage.coerceIn(0, totalPages - 1)
     val ringApps = remember(filteredApps, safePage) {
-        val start = safePage * pageSize
-        filteredApps.drop(start).take(pageSize)
+        filteredApps.drop(safePage * pageSize).take(pageSize)
     }
 
-    // Load real Android app icons asynchronously on background IO thread (zero lag!)
     val neededPackages = remember(ringApps, fullGridMode, filteredApps) {
-        if (fullGridMode) filteredApps.take(48).map { it.packageName } else ringApps.map { it.packageName }
+        if (fullGridMode) filteredApps.take(56).map { it.packageName } else ringApps.map { it.packageName }
     }
     LaunchedEffect(neededPackages) {
         withContext(Dispatchers.IO) {
             neededPackages.forEach { pkg ->
                 if (!icons.containsKey(pkg)) {
                     val bmp = appLauncher.loadAppIcon(pkg, 96)
-                    if (bmp != null) {
-                        withContext(Dispatchers.Main) {
-                            icons[pkg] = bmp
-                        }
-                    }
+                    if (bmp != null) withContext(Dispatchers.Main) { icons[pkg] = bmp }
                 }
             }
         }
@@ -164,8 +161,8 @@ fun HomeLauncherScreen(
 
     val expansion by animateFloatAsState(
         targetValue = if (drawerExpanded) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.74f, stiffness = 220f),
-        label = "drawer-expand"
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 200f),
+        label = "iris-bloom"
     )
     val accent = RoseColors.accentFor(activeCore)
     val density = LocalDensity.current
@@ -174,117 +171,74 @@ fun HomeLauncherScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 10.dp)
-            .padding(bottom = 76.dp),
+            .padding(bottom = 80.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Minimal top telemetry strip
+        // Minimal Stark telemetry header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Top
         ) {
             Column {
                 Text(
                     clockTime,
                     color = RoseColors.TextPrimary,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Light,
+                    fontSize = 36.sp,
+                    fontWeight = FontWeight.Thin,
                     fontFamily = FontFamily.Monospace,
-                    letterSpacing = 2.sp
+                    letterSpacing = 3.sp
                 )
-                Text(clockDate, color = RoseColors.TextMuted, fontSize = 11.sp, letterSpacing = 1.6.sp)
+                Text(clockDate, color = RoseColors.TextMuted, fontSize = 10.sp, letterSpacing = 2.sp)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlassCard(accent = accent, cornerRadius = 14.dp) {
-                    Text(
-                        text = "${if (batteryPercent >= 0) "$batteryPercent%" else "--"} • ${"%.1f".format(freeStorageGb.coerceAtLeast(0.0))}G",
-                        color = RoseColors.TextPrimary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LuminousBadge(
+                        text = if (aiReadyCount > 0) "AI ONLINE" else "SETUP AI",
+                        color = if (aiReadyCount > 0) RoseColors.Success else RoseColors.Warning,
+                        pulsing = aiReadyCount == 0,
+                        modifier = Modifier.clickable { onOpenAiSetup() }
                     )
+                    IconButton(
+                        onClick = { showCustomizer = !showCustomizer },
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(RoseColors.Glass)
+                            .border(0.8.dp, accent.copy(alpha = 0.35f), CircleShape)
+                    ) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "Calibrate Orb", tint = accent, modifier = Modifier.size(16.dp))
+                    }
                 }
-                IconButton(
-                    onClick = { showCustomizer = !showCustomizer },
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(RoseColors.Glass)
-                        .border(1.dp, accent.copy(alpha = 0.3f), CircleShape)
-                ) {
-                    Icon(Icons.Rounded.Tune, contentDescription = "Customize Orb", tint = accent, modifier = Modifier.size(18.dp))
-                }
+                Text(
+                    "BAT ${if (batteryPercent >= 0) "$batteryPercent%" else "--"} · ${"%.1f".format(freeStorageGb.coerceAtLeast(0.0))}G FREE · 100 NODES",
+                    color = RoseColors.TextMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 0.6.sp
+                )
             }
         }
 
-        // Optional Orb Customizer
         AnimatedVisibility(visible = showCustomizer) {
-            GlassCard(accent = accent, showBrackets = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            GlassCard(accent = accent, showBrackets = true, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("ORB CALIBRATION", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Size", color = RoseColors.TextMuted, fontSize = 11.sp, modifier = Modifier.width(44.dp))
-                        Slider(
-                            value = ringScale,
-                            onValueChange = {
-                                ringScale = it
-                                vault.putString("orb_scale", it.toString())
-                            },
-                            valueRange = 0.80f..1.12f,
-                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Glow", color = RoseColors.TextMuted, fontSize = 11.sp, modifier = Modifier.width(44.dp))
-                        Slider(
-                            value = glowIntensity,
-                            onValueChange = {
-                                glowIntensity = it
-                                vault.putString("orb_glow", it.toString())
-                            },
-                            valueRange = 0.40f..1.25f,
-                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Spin", color = RoseColors.TextMuted, fontSize = 11.sp, modifier = Modifier.width(44.dp))
-                        Slider(
-                            value = spinSpeed,
-                            onValueChange = {
-                                spinSpeed = it
-                                vault.putString("orb_speed", it.toString())
-                            },
-                            valueRange = 0.50f..2.20f,
-                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    Text("REACTOR CALIBRATION", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
+                    CalSlider("Size", ringScale, 0.80f..1.12f, accent) { ringScale = it; vault.putString("orb_scale", it.toString()) }
+                    CalSlider("Glow", glowIntensity, 0.45f..1.30f, accent) { glowIntensity = it; vault.putString("orb_glow", it.toString()) }
+                    CalSlider("Spin", spinSpeed, 0.50f..2.20f, accent) { spinSpeed = it; vault.putString("orb_speed", it.toString()) }
                 }
             }
         }
 
-        // Main Center Area: Responsive non-overlapping orbital drawer OR full app grid
         if (fullGridMode) {
-            GlassCard(accent = accent, modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp)) {
+            GlassCard(accent = accent, showBrackets = true, modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("ALL APPS (${filteredApps.size})", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-                        Text(
-                            "Close",
-                            color = RoseColors.TextMuted,
-                            fontSize = 11.sp,
-                            modifier = Modifier.clickable { fullGridMode = false }.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                        Text("APPLICATIONS (${filteredApps.size})", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                        Text("Close", color = RoseColors.TextMuted, fontSize = 11.sp, modifier = Modifier.clickable { fullGridMode = false }.padding(horizontal = 8.dp, vertical = 4.dp))
                     }
-                    RoseHudInput(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it; wheelPage = 0 },
-                        placeholder = "Search installed apps...",
-                        accent = accent,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    RoseHudInput(searchQuery, { searchQuery = it; wheelPage = 0 }, "Search installed apps...", accent, Modifier.fillMaxWidth())
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(4),
                         modifier = Modifier.weight(1f),
@@ -292,9 +246,7 @@ fun HomeLauncherScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(filteredApps, key = { it.packageName }) { app ->
-                            AppBadgeNode(app = app, icon = icons[app.packageName], accent = accent) {
-                                onLaunchApp(app)
-                            }
+                            AuraAppOrbIcon(app, icons[app.packageName], accent) { onLaunchApp(app) }
                         }
                     }
                 }
@@ -309,35 +261,37 @@ fun HomeLauncherScreen(
                         var accum = 0f
                         detectHorizontalDragGestures(
                             onDragEnd = {
-                                if (accum < -60f && safePage < totalPages - 1) wheelPage++
-                                else if (accum > 60f && safePage > 0) wheelPage--
+                                if (accum < -90f && safePage < totalPages - 1) wheelPage++
+                                else if (accum > 90f && safePage > 0) wheelPage--
+                                wheelRotation = 0f
                                 accum = 0f
                             },
-                            onHorizontalDrag = { _, dragAmount -> accum += dragAmount }
+                            onHorizontalDrag = { _, drag ->
+                                accum += drag
+                                wheelRotation = (accum * 0.003f).coerceIn(-0.6f, 0.6f)
+                            }
                         )
                     },
                 contentAlignment = Alignment.Center
             ) {
                 val maxSide = minOf(maxWidth, maxHeight)
-                val orbSize = (maxSide * (if (drawerExpanded) 0.42f else 0.56f) * ringScale).coerceIn(124.dp, 224.dp)
-                val ringRadiusDp = (maxSide * 0.37f).coerceIn(106.dp, 146.dp)
+                val orbSize = (maxSide * (if (drawerExpanded) 0.40f else 0.62f) * ringScale).coerceIn(124.dp, 248.dp)
+                val ringRadiusDp = (maxSide * 0.37f).coerceIn(106.dp, 150.dp)
                 val ringRadiusPx = with(density) { (ringRadiusDp * expansion).toPx() }
 
-                // Expanding orbital wheel of REAL Android app icons
-                if (expansion > 0.08f) {
+                // Spinnable orbital app wheel with real cached icons
+                if (expansion > 0.06f) {
                     ringApps.forEachIndexed { idx, app ->
-                        val angle = (idx * 2.0 * PI / ringApps.size.coerceAtLeast(1)) - PI / 2.0
+                        val angle = (idx * 2.0 * PI / ringApps.size.coerceAtLeast(1)) - PI / 2.0 + wheelRotation
                         val ox = (cos(angle) * ringRadiusPx).roundToInt()
                         val oy = (sin(angle) * ringRadiusPx).roundToInt()
                         Box(modifier = Modifier.offset { IntOffset(ox, oy) }) {
-                            AppBadgeNode(app = app, icon = icons[app.packageName], accent = accent) {
-                                onLaunchApp(app)
-                            }
+                            AuraAppOrbIcon(app, icons[app.packageName], accent) { onLaunchApp(app) }
                         }
                     }
                 }
 
-                // Central interactive arc-reactor orb
+                // Stark Arc Reactor Central Core
                 Box(
                     modifier = Modifier
                         .size(orbSize)
@@ -356,28 +310,27 @@ fun HomeLauncherScreen(
                         Text(
                             activeCore.name,
                             color = Color.White,
-                            fontSize = if (drawerExpanded) 16.sp else 21.sp,
+                            fontSize = if (drawerExpanded) 16.sp else 24.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 5.sp
+                            letterSpacing = 6.sp
                         )
                         Text(
                             when {
                                 isListening -> "LISTENING"
                                 drawerExpanded -> "RING ${safePage + 1}/$totalPages"
                                 activeAgentCount > 0 -> "$activeAgentCount ACTIVE"
-                                else -> "TAP FOR APPS"
+                                else -> "TAP ORB"
                             },
                             color = accent,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
-                            letterSpacing = 1.4.sp
+                            letterSpacing = 1.8.sp
                         )
                     }
                 }
             }
         }
 
-        // Bottom minimal voice/app control strip
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -389,100 +342,79 @@ fun HomeLauncherScreen(
             if (!voiceError.isNullOrBlank()) {
                 Text(voiceError, color = RoseColors.Warning, fontSize = 11.sp, textAlign = TextAlign.Center)
             }
-
-            // Ring pagination when expanded
             AnimatedVisibility(visible = drawerExpanded && !fullGridMode, enter = fadeIn(), exit = fadeOut()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        enabled = safePage > 0,
-                        onClick = { wheelPage = (safePage - 1).coerceAtLeast(0) }
-                    ) { Icon(Icons.Rounded.ChevronLeft, contentDescription = "Prev ring", tint = accent) }
-                    Text(
-                        "Swipe wheel • ${installedApps.size} apps",
-                        color = RoseColors.TextMuted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    IconButton(
-                        enabled = safePage < totalPages - 1,
-                        onClick = { wheelPage = (safePage + 1).coerceAtMost(totalPages - 1) }
-                    ) { Icon(Icons.Rounded.ChevronRight, contentDescription = "Next ring", tint = accent) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(enabled = safePage > 0, onClick = { wheelPage = (safePage - 1).coerceAtLeast(0) }) {
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Prev ring", tint = accent)
+                    }
+                    Text("SPIN OR SWIPE · ${installedApps.size} APPS", color = RoseColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    IconButton(enabled = safePage < totalPages - 1, onClick = { wheelPage = (safePage + 1).coerceAtMost(totalPages - 1) }) {
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next ring", tint = accent)
+                    }
                 }
             }
-
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                MiniActionPill(
-                    icon = Icons.Rounded.Mic,
-                    label = if (isListening) "Listening" else "Speak",
-                    color = RoseColors.RosePrimary,
-                    onClick = onVoiceTap
-                )
-                MiniActionPill(
-                    icon = if (drawerExpanded) Icons.Rounded.GridView else Icons.Rounded.Apps,
-                    label = if (drawerExpanded) "All Apps" else "Orb Apps",
-                    color = RoseColors.FridayCyan,
-                    onClick = {
-                        if (drawerExpanded) fullGridMode = true else drawerExpanded = true
-                    }
-                )
-                MiniActionPill(
-                    icon = Icons.Rounded.Lock,
-                    label = "Lock UI",
-                    color = RoseColors.UltronCrimson,
-                    onClick = onOpenLockOverlay
-                )
+                AuraPillBtn(Icons.Rounded.Mic, if (isListening) "Listening" else "Speak", RoseColors.RosePrimary, onVoiceTap)
+                AuraPillBtn(
+                    if (drawerExpanded) Icons.Rounded.GridView else Icons.Rounded.Apps,
+                    if (drawerExpanded) "All Apps" else "Orb Apps",
+                    RoseColors.FridayCyan
+                ) { if (drawerExpanded) fullGridMode = true else drawerExpanded = true }
+                AuraPillBtn(Icons.Rounded.Lock, "Shield", RoseColors.UltronCrimson, onOpenLockOverlay)
             }
-
             Text(
-                "Tap here to chat or explore the 100-agent world",
+                if (aiReadyCount == 0) "Tap SETUP AI above to connect your free cloud key" else "Tap to talk to ROSE · 100 agents standing by",
                 color = RoseColors.TextMuted,
-                fontSize = 11.sp,
-                modifier = Modifier.clickable { onOpenAgentChat() }
-                    .padding(vertical = 2.dp)
+                fontSize = 10.5.sp,
+                modifier = Modifier.clickable { if (aiReadyCount == 0) onOpenAiSetup() else onOpenAgentChat() }
             )
         }
     }
 }
 
 @Composable
-private fun AppBadgeNode(
-    app: InstalledApp,
-    icon: ImageBitmap?,
-    accent: Color,
-    onClick: () -> Unit
-) {
+private fun CalSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, accent: Color, onChange: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = RoseColors.TextMuted, fontSize = 10.sp, modifier = Modifier.width(38.dp))
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun AuraAppOrbIcon(app: InstalledApp, icon: ImageBitmap?, accent: Color, onClick: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .width(68.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .width(66.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickable { onClick() }
-            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .padding(vertical = 3.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xD90E1629))
-                .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
+                .size(48.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(Color(0xE00A1122))
+                .border(0.9.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(15.dp)),
             contentAlignment = Alignment.Center
         ) {
             if (icon != null) {
-                Image(bitmap = icon, contentDescription = app.label, modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)))
+                Image(bitmap = icon, contentDescription = app.label, modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)))
             } else {
-                Text(
-                    app.label.take(2).uppercase(),
-                    color = accent,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(app.label.take(2).uppercase(), color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.height(3.dp))
         Text(
             app.label,
             color = RoseColors.TextPrimary,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
@@ -491,19 +423,14 @@ private fun AppBadgeNode(
 }
 
 @Composable
-private fun MiniActionPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    color: Color,
-    onClick: () -> Unit
-) {
+private fun AuraPillBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xCC0C1426))
-            .border(1.dp, color.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
+            .background(Color(0xE0091020))
+            .border(0.9.dp, color.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
             .clickable { onClick() }
             .padding(horizontal = 13.dp, vertical = 8.dp)
     ) {

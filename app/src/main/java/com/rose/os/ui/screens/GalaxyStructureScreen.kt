@@ -33,8 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -52,7 +54,17 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private data class ProjectedNode(val x: Float, val y: Float, val depth: Float, val scale: Float)
+private data class ZNode(
+    val id: String,
+    val label: String?,
+    val x: Float,
+    val y: Float,
+    val depth: Float,
+    val scale: Float,
+    val radius: Float,
+    val color: Color,
+    val glow: Boolean
+)
 
 @Composable
 fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
@@ -66,32 +78,31 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
     var autoOrbit by remember { mutableStateOf(true) }
     var showLabels by remember { mutableStateOf(true) }
 
-    val transition = rememberInfiniteTransition(label = "galaxy")
+    val transition = rememberInfiniteTransition(label = "galaxy-aura")
     val orbitAngle by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(26000, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(28000, easing = LinearEasing), RepeatMode.Restart),
         label = "orbit"
     )
     val effectiveYaw = yawOffset + if (autoOrbit) orbitAngle else 0f
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("3D NEURAL GALAXY • 114 NODES", color = Color(0xFFC084FC), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text("NEURAL GALAXY · 114 NODES", color = RoseColors.NeuralViolet, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                Text("Z-buffered 3D orbit · drag anywhere to spin", color = RoseColors.TextMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ToggleBadge(if (showLabels) "Labels ON" else "Labels OFF", showLabels, RoseColors.FridayCyan) { showLabels = !showLabels }
-                ToggleBadge(if (autoOrbit) "Orbiting" else "Paused", autoOrbit, RoseColors.RosePrimary) { autoOrbit = !autoOrbit }
+                GalaxyToggle(if (showLabels) "Labels" else "Clean", showLabels, RoseColors.FridayCyan) { showLabels = !showLabels }
+                GalaxyToggle(if (autoOrbit) "Orbit" else "Pause", autoOrbit, RoseColors.RosePrimary) { autoOrbit = !autoOrbit }
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
 
         GlassCard(
-            accent = Color(0xFFA78BFA),
+            accent = RoseColors.NeuralViolet,
             showBrackets = true,
             modifier = Modifier.fillMaxWidth().weight(1f)
         ) {
@@ -101,114 +112,129 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                     .pointerInput(Unit) {
                         detectDragGestures { _, drag ->
                             yawOffset += drag.x * 0.008f
-                            tilt = (tilt + drag.y * 0.005f).coerceIn(0.15f, 1.32f)
+                            tilt = (tilt + drag.y * 0.005f).coerceIn(0.14f, 1.32f)
                         }
                     }
             ) {
                 val center = Offset(size.width / 2f, size.height / 2f)
-                val baseRadius = size.minDimension * 0.41f * zoom
-                val nodePositions = mutableMapOf<String, ProjectedNode>()
+                val baseRadius = size.minDimension * 0.42f * zoom
 
-                fun project(rx: Float, ry: Float, rz: Float): ProjectedNode {
+                // Orbital reference ellipses
+                drawOval(
+                    color = RoseColors.RosePrimary.copy(alpha = 0.09f),
+                    topLeft = Offset(center.x - baseRadius * 0.36f, center.y - baseRadius * 0.36f * sin(tilt).coerceAtLeast(0.25f)),
+                    size = Size(baseRadius * 0.72f, baseRadius * 0.72f * sin(tilt).coerceAtLeast(0.25f)),
+                    style = Stroke(1f)
+                )
+                drawOval(
+                    color = Color.White.copy(alpha = 0.06f),
+                    topLeft = Offset(center.x - baseRadius * 0.74f, center.y - baseRadius * 0.74f * sin(tilt).coerceAtLeast(0.25f)),
+                    size = Size(baseRadius * 1.48f, baseRadius * 1.48f * sin(tilt).coerceAtLeast(0.25f)),
+                    style = Stroke(1f)
+                )
+
+                fun project(rx: Float, ry: Float, rz: Float): Triple<Float, Float, Pair<Float, Float>> {
                     val rotX = rx * cos(effectiveYaw) - rz * sin(effectiveYaw)
                     val rotZ = rx * sin(effectiveYaw) + rz * cos(effectiveYaw)
                     val py = ry * cos(tilt) - rotZ * sin(tilt)
                     val pz = ry * sin(tilt) + rotZ * cos(tilt)
-                    val scale = 1f / (1f + pz / 900f).coerceAtLeast(0.45f)
-                    return ProjectedNode(center.x + rotX * scale, center.y + py * scale, pz, scale)
+                    val scale = 1f / (1f + pz / 860f).coerceAtLeast(0.45f)
+                    return Triple(center.x + rotX * scale, center.y + py * scale, pz to scale)
                 }
 
-                // ROSE central star
-                val roseNode = project(0f, 0f, 0f)
-                nodePositions[CoreAgentId.ROSE.nodeId] = roseNode
+                val nodes = mutableListOf<ZNode>()
+                val posMap = mutableMapOf<String, Offset>()
+                val edges = mutableListOf<Triple<Offset, Offset, Color>>()
 
-                // 3 primary branches
+                val (rx, ry, rMeta) = project(0f, 0f, 0f)
+                val rosePos = Offset(rx, ry)
+                posMap[CoreAgentId.ROSE.nodeId] = rosePos
+                nodes.add(ZNode(CoreAgentId.ROSE.nodeId, "ROSE", rx, ry, rMeta.first, rMeta.second, 13f, RoseColors.RosePrimary, true))
+
                 registry.coreAgents.forEachIndexed { idx, core ->
                     val angle = idx * (2 * PI / 3.0)
                     val r = baseRadius * 0.36f
-                    val p = project((cos(angle) * r).toFloat(), sin(angle * 2).toFloat() * 14f, (sin(angle) * r).toFloat())
-                    nodePositions[core.id.nodeId] = p
-                    drawLine(RoseColors.accentFor(core.id).copy(alpha = 0.56f), Offset(roseNode.x, roseNode.y), Offset(p.x, p.y), strokeWidth = 2.8f)
+                    val (cx, cy, cm) = project((cos(angle) * r).toFloat(), sin(angle * 2).toFloat() * 14f, (sin(angle) * r).toFloat())
+                    val p = Offset(cx, cy)
+                    posMap[core.id.nodeId] = p
+                    val c = RoseColors.accentFor(core.id)
+                    edges.add(Triple(rosePos, p, c.copy(alpha = 0.55f)))
+                    nodes.add(ZNode(core.id.nodeId, core.name, cx, cy, cm.first, cm.second, 9.5f, c, true))
                 }
 
-                // 10 department clusters + 100 sub-agents
                 registry.departments.forEachIndexed { dIdx, dept ->
                     val angle = dIdx * (2 * PI / registry.departments.size)
                     val r = baseRadius * 0.74f
                     val elev = if (dIdx % 2 == 0) 26f else -26f
-                    val dp = project((cos(angle) * r).toFloat(), elev, (sin(angle) * r).toFloat())
-                    nodePositions[dept.id] = dp
-                    val parent = nodePositions[dept.primaryCore.nodeId] ?: roseNode
+                    val (dx, dy, dm) = project((cos(angle) * r).toFloat(), elev, (sin(angle) * r).toFloat())
+                    val dp = Offset(dx, dy)
+                    posMap[dept.id] = dp
                     val dColor = Color(dept.accentHex)
-
-                    drawLine(dColor.copy(alpha = 0.34f), Offset(parent.x, parent.y), Offset(dp.x, dp.y), strokeWidth = 1.6f)
+                    val parent = posMap[dept.primaryCore.nodeId] ?: rosePos
+                    edges.add(Triple(parent, dp, dColor.copy(alpha = 0.30f)))
+                    nodes.add(ZNode(dept.id, dept.shortName, dx, dy, dm.first, dm.second, 7.2f, dColor, true))
 
                     val subs = registry.subAgentsForDepartment(dept.id)
                     subs.forEachIndexed { sIdx, sub ->
                         val sa = sIdx * (2 * PI / subs.size.coerceAtLeast(1)) + angle
                         val sr = baseRadius * 0.16f + (sIdx % 3) * 8f
-                        val sp = project(
+                        val (sx, sy, sm) = project(
                             (cos(angle) * r + cos(sa) * sr).toFloat(),
                             elev + sin(sa * 2).toFloat() * 16f,
                             (sin(angle) * r + sin(sa) * sr).toFloat()
                         )
-                        nodePositions[sub.id] = sp
+                        val sp = Offset(sx, sy)
+                        posMap[sub.id] = sp
                         val st = statuses[sub.id]?.state ?: AgentRuntimeState.IDLE
-                        drawLine(dColor.copy(alpha = 0.12f), Offset(dp.x, dp.y), Offset(sp.x, sp.y), strokeWidth = 0.8f)
-                        drawCircle(
-                            color = if (st == AgentRuntimeState.IDLE) dColor.copy(alpha = 0.72f) else RoseColors.stateColor(st),
-                            radius = (if (st == AgentRuntimeState.IDLE) 3.4f else 5.6f) * sp.scale,
-                            center = Offset(sp.x, sp.y)
-                        )
-                    }
-
-                    drawCircle(dColor, radius = 8f * dp.scale, center = Offset(dp.x, dp.y))
-                    if (showLabels) {
-                        val layout = textMeasurer.measure(
-                            dept.shortName,
-                            TextStyle(color = dColor.copy(alpha = 0.9f), fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
-                        )
-                        drawText(layout, topLeft = Offset(dp.x - layout.size.width / 2f, dp.y + 10f))
+                        edges.add(Triple(dp, sp, dColor.copy(alpha = 0.11f)))
+                        nodes.add(ZNode(sub.id, null, sx, sy, sm.first, sm.second, if (st == AgentRuntimeState.IDLE) 3.2f else 5.4f, if (st == AgentRuntimeState.IDLE) dColor else RoseColors.stateColor(st), st != AgentRuntimeState.IDLE))
                     }
                 }
 
-                // Active communication arcs from event bus
+                // Structural edges
+                edges.forEach { (a, b, color) -> drawLine(color, a, b, strokeWidth = 1.2f) }
+
+                // Live event arcs
                 events.takeLast(12).forEach { ev ->
-                    val a = nodePositions[ev.fromNodeId]
-                    val b = nodePositions[ev.toNodeId]
+                    val a = posMap[ev.fromNodeId]
+                    val b = posMap[ev.toNodeId]
                     if (a != null && b != null) {
-                        drawLine(RoseColors.stateColor(ev.state).copy(alpha = 0.8f), Offset(a.x, a.y), Offset(b.x, b.y), strokeWidth = 2.4f)
+                        drawLine(RoseColors.stateColor(ev.state).copy(alpha = 0.85f), a, b, strokeWidth = 2.4f)
                     }
                 }
 
-                // Core agent spheres & labels
-                registry.coreAgents.forEach { core ->
-                    val p = nodePositions[core.id.nodeId] ?: return@forEach
-                    val c = RoseColors.accentFor(core.id)
-                    drawCircle(c.copy(alpha = 0.32f), radius = 20f * p.scale, center = Offset(p.x, p.y))
-                    drawCircle(c, radius = 10f * p.scale, center = Offset(p.x, p.y))
-                    if (showLabels) {
-                        val layout = textMeasurer.measure(
-                            core.name,
-                            TextStyle(color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                // Depth-sorted Z-buffer render: far nodes dim, near nodes razor sharp!
+                nodes.sortedByDescending { it.depth }.forEach { node ->
+                    val depthAlpha = (0.35f + 0.65f * ((node.scale - 0.5f) / 0.9f)).coerceIn(0.28f, 1f)
+                    val pos = Offset(node.x, node.y)
+                    val r = node.radius * node.scale
+                    if (node.glow) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                listOf(node.color.copy(alpha = 0.55f * depthAlpha), Color.Transparent),
+                                center = pos,
+                                radius = r * 2.8f
+                            ),
+                            radius = r * 2.8f,
+                            center = pos
                         )
-                        drawText(layout, topLeft = Offset(p.x - layout.size.width / 2f, p.y - 24f))
                     }
-                }
-
-                // ROSE central star
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color.White, RoseColors.RosePrimary, Color.Transparent),
-                        center = Offset(roseNode.x, roseNode.y),
-                        radius = 36f
-                    ),
-                    radius = 36f,
-                    center = Offset(roseNode.x, roseNode.y)
-                )
-                if (showLabels) {
-                    val layout = textMeasurer.measure("ROSE", TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold))
-                    drawText(layout, topLeft = Offset(roseNode.x - layout.size.width / 2f, roseNode.y + 18f))
+                    drawCircle(node.color.copy(alpha = depthAlpha), radius = r, center = pos)
+                    if (node.id == CoreAgentId.ROSE.nodeId) {
+                        drawCircle(Color.White.copy(alpha = 0.9f), radius = r * 0.42f, center = pos)
+                    }
+                    if (showLabels && node.label != null) {
+                        val isCore = node.id in setOf("rose", "friday", "jarvis", "ultron")
+                        val layout = textMeasurer.measure(
+                            node.label,
+                            TextStyle(
+                                color = (if (isCore) Color.White else node.color).copy(alpha = depthAlpha),
+                                fontSize = (if (isCore) 9.5f else 8f).sp,
+                                fontWeight = if (isCore) FontWeight.Bold else FontWeight.SemiBold
+                            )
+                        )
+                        drawText(layout, topLeft = Offset(node.x - layout.size.width / 2f, node.y + r + 3f))
+                    }
                 }
             }
         }
@@ -220,7 +246,7 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
                 value = zoom,
                 onValueChange = { zoom = it },
                 valueRange = 0.65f..1.45f,
-                colors = SliderDefaults.colors(thumbColor = RoseColors.RosePrimary, activeTrackColor = RoseColors.RosePrimary),
+                colors = SliderDefaults.colors(thumbColor = RoseColors.NeuralViolet, activeTrackColor = RoseColors.NeuralViolet),
                 modifier = Modifier.weight(1f)
             )
             Text("${"%.2f".format(zoom)}x", color = RoseColors.TextPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
@@ -229,14 +255,14 @@ fun GalaxyStructureScreen(registry: RoseEcosystemRegistry) {
 }
 
 @Composable
-private fun ToggleBadge(label: String, active: Boolean, color: Color, onClick: () -> Unit) {
+private fun GalaxyToggle(label: String, active: Boolean, color: Color, onClick: () -> Unit) {
     Text(
         label,
         color = if (active) Color.White else RoseColors.TextMuted,
         fontSize = 10.sp,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, if (active) color else RoseColors.GlassBorder, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(11.dp))
+            .border(0.8.dp, if (active) color else RoseColors.GlassBorder, RoundedCornerShape(11.dp))
             .clickable { onClick() }
             .padding(horizontal = 9.dp, vertical = 4.dp)
     )

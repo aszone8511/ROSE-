@@ -48,8 +48,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest-alpha
-          name: "ROSE OS v2.0.0-alpha2 (Direct APK)"
-          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed!"
+          tag_name: v3.0.0-aura1
+          name: "ROSE OS v3.0.0-aura1 — Aura Edition (Direct APK)"
+          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed! Includes Smart Connect auto-detection, live free model pickers (OpenRouter, Gemini, Groq, NVIDIA), zero Ollama, and full Aura HUD redesign."
           files: ROSE-OS-latest.apk
           make_latest: true

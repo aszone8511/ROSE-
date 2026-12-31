@@ -434,7 +434,7 @@ class RoseOrchestrator(
                 aiResult.text
             } else {
                 planSteps.add("AI provider unavailable: ${aiResult.error}")
-                selfImprovement.recordFailure(prompt, aiResult.error ?: "AI unavailable", "Configure a free OpenRouter/Gemini/Groq key or run local Ollama in Termux.")
+                selfImprovement.recordFailure(prompt, aiResult.error ?: "AI unavailable", "Open More → AI Brain, paste a free OpenRouter/Gemini/Groq/NVIDIA key, and tap Smart Connect.")
                 aiResult.text
             }
             registry.updateAgentState(

@@ -271,7 +271,7 @@ class RoseEcosystemRegistry(
                 "Fact Checker" to "Cross-Source Verifier",
                 "Trend Radar" to "Open-Source Release Tracker",
                 "License Clerk" to "FOSS License Analyst",
-                "Model Scout" to "Free LLM & Ollama Tracker",
+                "Model Scout" to "Free Cloud LLM Tracker",
                 "Deep Synthesizer" to "Multi-Source Summarizer",
                 "Price Watcher" to "Free-Tier Quota Checker",
                 "API Explorer" to "Public API Discoverer",

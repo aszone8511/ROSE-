@@ -23,7 +23,9 @@ data class AiProviderConfig(
     val apiKey: String,
     val isFreeTier: Boolean = true,
     val priority: Int = 10,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val fallbackModels: List<String> = emptyList(),
+    val getKeyUrl: String = ""
 )
 
 data class ChatMessage(
@@ -42,8 +44,8 @@ interface HttpTransport {
 }
 
 class UrlConnectionTransport(
-    private val connectTimeoutMs: Int = 12_000,
-    private val readTimeoutMs: Int = 25_000
+    private val connectTimeoutMs: Int = 15_000,
+    private val readTimeoutMs: Int = 45_000
 ) : HttpTransport {
     override suspend fun get(url: String, headers: Map<String, String>): HttpResponse =
         withContext(Dispatchers.IO) {
@@ -52,10 +54,13 @@ class UrlConnectionTransport(
                 conn.requestMethod = "GET"
                 conn.connectTimeout = connectTimeoutMs
                 conn.readTimeout = readTimeoutMs
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                conn.setRequestProperty("Accept", "application/json")
                 headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
                 readResponse(conn)
             } catch (e: Exception) {
-                HttpResponse(0, """{"error":"${e.message?.replace("\"", "'") ?: "network error"}"}""")
+                HttpResponse(0, """{"error":{"message":"${escapeJson(e.message ?: "Network error")}"}}""")
             } finally {
                 conn.disconnect()
             }
@@ -68,7 +73,10 @@ class UrlConnectionTransport(
                 conn.requestMethod = "POST"
                 conn.connectTimeout = connectTimeoutMs
                 conn.readTimeout = readTimeoutMs
+                conn.instanceFollowRedirects = true
                 conn.doOutput = true
+                conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                conn.setRequestProperty("Accept", "application/json")
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
                 conn.outputStream.use { os ->
@@ -76,7 +84,7 @@ class UrlConnectionTransport(
                 }
                 readResponse(conn)
             } catch (e: Exception) {
-                HttpResponse(0, """{"error":"${e.message?.replace("\"", "'") ?: "network error"}"}""")
+                HttpResponse(0, """{"error":{"message":"${escapeJson(e.message ?: "Network error")}"}}""")
             } finally {
                 conn.disconnect()
             }
@@ -92,6 +100,13 @@ class UrlConnectionTransport(
         }
         return HttpResponse(code, text)
     }
+
+    private fun escapeJson(value: String): String =
+        value.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ")
+
+    companion object {
+        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/3.0"
+    }
 }
 
 data class AiCompletionResult(
@@ -99,116 +114,373 @@ data class AiCompletionResult(
     val text: String,
     val providerId: String? = null,
     val model: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val httpCode: Int = 0,
+    val latencyMs: Long = 0L
 )
+
+data class AutoConnectResult(
+    val success: Boolean,
+    val provider: AiProviderConfig,
+    val availableModels: List<String>,
+    val message: String,
+    val latencyMs: Long = 0L
+)
+
+object AiSanitizer {
+    fun cleanApiKey(raw: String): String {
+        var cleaned = raw.trim()
+            .replace("\r", "")
+            .replace("\n", "")
+            .replace("\t", "")
+            .trim('"', '\'', '`')
+            .trim()
+        if (cleaned.startsWith("Bearer ", ignoreCase = true)) {
+            cleaned = cleaned.substring(7).trim()
+        }
+        return cleaned.replace(Regex("\\s+"), "")
+    }
+
+    fun cleanModelId(raw: String): String =
+        raw.trim().removePrefix("models/").trim()
+
+    fun cleanBaseUrl(raw: String): String =
+        raw.trim()
+            .trimEnd('/')
+            .removeSuffix("/chat/completions")
+            .removeSuffix("/models")
+            .trimEnd('/')
+
+    fun detectProviderId(rawKey: String): String {
+        val key = cleanApiKey(rawKey)
+        return when {
+            key.startsWith("sk-or-") -> "openrouter-free"
+            key.startsWith("AIza") -> "gemini-free"
+            key.startsWith("gsk_") -> "groq-free"
+            key.startsWith("nvapi-") -> "nvidia-free"
+            else -> "custom-openai"
+        }
+    }
+
+    fun extractErrorMessage(body: String): String {
+        return try {
+            val obj = JSONObject(body)
+            when {
+                obj.opt("error") is JSONObject -> obj.getJSONObject("error").optString("message", body.take(220))
+                obj.opt("error") is String -> obj.optString("error")
+                obj.has("message") -> obj.optString("message")
+                else -> body.take(220)
+            }
+        } catch (_: Exception) {
+            body.take(220)
+        }.trim()
+    }
+
+    fun diagnoseHttpError(code: Int, rawBody: String): String {
+        val serverMsg = extractErrorMessage(rawBody)
+        val detail = if (serverMsg.isNotBlank()) " ($serverMsg)" else ""
+        return when (code) {
+            0 -> "Network/timeout error — check internet connection.$detail"
+            400 -> "Bad request (400) — model or payload rejected.$detail"
+            401 -> "Invalid or revoked API key (401) — verify you copied the full key.$detail"
+            402 -> "Paid credits required (402) — tap Fetch Models to pick a free model.$detail"
+            403 -> "Access denied (403) — check key permissions or region.$detail"
+            404 -> "Model not found or retired (404) — tap Fetch Models to pick an active model.$detail"
+            429 -> "Free-tier rate limit hit (429) — wait briefly or switch provider.$detail"
+            500, 502, 503, 504 -> "Provider free server overloaded ($code) — retry or pick another model.$detail"
+            else -> "HTTP $code error.$detail"
+        }
+    }
+}
 
 object FreeProviderPresets {
     fun defaults(): List<AiProviderConfig> = listOf(
         AiProviderConfig(
             id = "openrouter-free",
-            displayName = "OpenRouter (Free Models)",
+            displayName = "OpenRouter (Free Router)",
             type = AiProviderType.OPENAI_COMPATIBLE,
             baseUrl = "https://openrouter.ai/api/v1",
-            model = "meta-llama/llama-3.3-70b-instruct:free",
+            model = "openrouter/free",
             apiKey = "",
             isFreeTier = true,
-            priority = 1
+            priority = 1,
+            fallbackModels = listOf(
+                "openrouter/free",
+                "google/gemma-4-31b-it:free",
+                "google/gemma-4-26b-a4b-it:free",
+                "nvidia/nemotron-3.5-lightning:free",
+                "z-ai/glm-5.3:free"
+            ),
+            getKeyUrl = "https://openrouter.ai/keys"
         ),
         AiProviderConfig(
             id = "gemini-free",
             displayName = "Google Gemini (Free Tier)",
             type = AiProviderType.GEMINI_REST,
             baseUrl = "https://generativelanguage.googleapis.com/v1beta",
-            model = "gemini-2.0-flash",
+            model = "gemini-helium",
             apiKey = "",
             isFreeTier = true,
-            priority = 2
+            priority = 2,
+            fallbackModels = listOf(
+                "gemini-helium",
+                "gemini-3.8-flash",
+                "gemini-3.5-flash-lite"
+            ),
+            getKeyUrl = "https://aistudio.google.com/apikey"
         ),
         AiProviderConfig(
             id = "groq-free",
             displayName = "Groq (Free Fast Tier)",
             type = AiProviderType.OPENAI_COMPATIBLE,
             baseUrl = "https://api.groq.com/openai/v1",
-            model = "llama-3.3-70b-versatile",
+            model = "openai/gpt-oss-120b",
             apiKey = "",
             isFreeTier = true,
-            priority = 3
+            priority = 3,
+            fallbackModels = listOf(
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b",
+                "qwen/qwen3.8-27b"
+            ),
+            getKeyUrl = "https://console.groq.com/keys"
         ),
         AiProviderConfig(
-            id = "local-ollama",
-            displayName = "Local Ollama / Termux",
+            id = "nvidia-free",
+            displayName = "NVIDIA NIM (Free Endpoints)",
             type = AiProviderType.OPENAI_COMPATIBLE,
-            baseUrl = "http://127.0.0.1:11434/v1",
-            model = "qwen2.5:1.5b",
+            baseUrl = "https://integrate.api.nvidia.com/v1",
+            model = "nvidia/nemotron-3.5-bolt-e4b",
             apiKey = "",
             isFreeTier = true,
-            priority = 4
+            priority = 4,
+            fallbackModels = listOf(
+                "nvidia/nemotron-3.5-bolt-e4b",
+                "nvidia/nemotron-3-ultra-550b-a55b"
+            ),
+            getKeyUrl = "https://build.nvidia.com/settings/api-keys"
+        ),
+        AiProviderConfig(
+            id = "custom-openai",
+            displayName = "Custom Cloud API (OpenAI-Compatible)",
+            type = AiProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://router.huggingface.co/v1",
+            model = "meta-llama/Llama-3.3-70B-Instruct",
+            apiKey = "",
+            isFreeTier = true,
+            priority = 5,
+            fallbackModels = emptyList(),
+            getKeyUrl = "https://huggingface.co/settings/tokens"
         )
     )
 }
 
 class AiRouter(
     private val configs: List<AiProviderConfig>,
-    private val transport: HttpTransport = UrlConnectionTransport()
+    private val transport: HttpTransport = UrlConnectionTransport(),
+    private val preferredProviderId: String? = null
 ) {
     suspend fun complete(
         messages: List<ChatMessage>,
         systemPrompt: String? = null
     ): AiCompletionResult {
         val eligible = configs
-            .filter { it.enabled && it.isFreeTier }
-            .filter { it.baseUrl.startsWith("http://127.0.0.1") || it.baseUrl.startsWith("http://localhost") || it.apiKey.isNotBlank() }
-            .sortedBy { it.priority }
+            .map {
+                it.copy(
+                    apiKey = AiSanitizer.cleanApiKey(it.apiKey),
+                    baseUrl = AiSanitizer.cleanBaseUrl(it.baseUrl),
+                    model = AiSanitizer.cleanModelId(it.model)
+                )
+            }
+            .filter { it.enabled && it.apiKey.isNotBlank() && it.baseUrl.startsWith("http") }
+            .sortedWith(
+                compareByDescending<AiProviderConfig> { it.id == preferredProviderId }
+                    .thenBy { it.priority }
+            )
 
         if (eligible.isEmpty()) {
             return AiCompletionResult(
                 success = false,
-                text = "No free AI provider is configured yet. Open Settings -> AI Providers to add a free OpenRouter, Gemini, or Groq API key—or start Ollama locally in Termux.",
+                text = "No cloud AI provider is connected yet. Open More → AI Brain, paste any free API key (OpenRouter, Gemini, Groq, or NVIDIA), and tap Smart Connect.",
                 error = "NO_PROVIDER_CONFIGURED"
             )
         }
 
         val errors = mutableListOf<String>()
         for (provider in eligible) {
-            val response = when (provider.type) {
-                AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(provider, messages, systemPrompt)
-                AiProviderType.GEMINI_REST -> callGemini(provider, messages, systemPrompt)
+            val modelCandidates = (listOf(provider.model) + provider.fallbackModels)
+                .map { AiSanitizer.cleanModelId(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+
+            for (modelId in modelCandidates) {
+                val attempt = provider.copy(model = modelId)
+                val response = when (attempt.type) {
+                    AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(attempt, messages, systemPrompt)
+                    AiProviderType.GEMINI_REST -> callGemini(attempt, messages, systemPrompt)
+                }
+                if (response.success) return response
+                errors.add("${provider.displayName} [$modelId]: ${response.error}")
+                // Only try fallback models on model-specific/overload errors, not bad auth keys
+                if (response.httpCode == 401 || response.httpCode == 403) break
             }
-            if (response.success) return response
-            errors.add("${provider.displayName}: ${response.error ?: "failed"}")
         }
 
         return AiCompletionResult(
             success = false,
-            text = "All configured free AI providers failed.\n" + errors.joinToString("\n"),
+            text = "Could not connect to any configured AI model.\n\n" + errors.joinToString("\n• ", prefix = "• "),
             error = "ALL_PROVIDERS_FAILED"
         )
     }
 
-    suspend fun testProvider(provider: AiProviderConfig): AiCompletionResult {
-        val isLocal = provider.baseUrl.startsWith("http://127.0.0.1") || provider.baseUrl.startsWith("http://localhost")
-        if (!isLocal && provider.apiKey.isBlank()) {
-            return AiCompletionResult(false, "API key is empty. Paste a free key first.", provider.id, provider.model, "EMPTY_KEY")
+    suspend fun fetchAvailableModels(provider: AiProviderConfig): Result<List<String>> {
+        val cleanKey = AiSanitizer.cleanApiKey(provider.apiKey)
+        val cleanUrl = AiSanitizer.cleanBaseUrl(provider.baseUrl)
+        val headers = mutableMapOf<String, String>()
+        val url = when (provider.type) {
+            AiProviderType.GEMINI_REST -> {
+                if (cleanKey.isBlank()) return Result.failure(IllegalArgumentException("Enter your Gemini API key first."))
+                headers["x-goog-api-key"] = cleanKey
+                "$cleanUrl/models"
+            }
+            AiProviderType.OPENAI_COMPATIBLE -> {
+                if (cleanKey.isNotBlank()) headers["Authorization"] = "Bearer $cleanKey"
+                "$cleanUrl/models"
+            }
         }
-        val start = System.currentTimeMillis()
-        val res = when (provider.type) {
+
+        val res = transport.get(url, headers)
+        if (res.code !in 200..299) {
+            return Result.failure(IllegalStateException(AiSanitizer.diagnoseHttpError(res.code, res.body)))
+        }
+
+        return try {
+            val root = JSONObject(res.body)
+            val parsed = when (provider.type) {
+                AiProviderType.GEMINI_REST -> {
+                    val arr = root.optJSONArray("models") ?: JSONArray()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            val methods = obj.optJSONArray("supportedGenerationMethods")
+                            val supportsGen = methods == null || (0 until methods.length()).any {
+                                methods.optString(it) == "generateContent"
+                            }
+                            if (supportsGen) {
+                                val name = AiSanitizer.cleanModelId(obj.optString("name"))
+                                if (name.isNotBlank() && !name.contains("embedding") && !name.contains("imagen")) {
+                                    add(name)
+                                }
+                            }
+                        }
+                    }
+                }
+                AiProviderType.OPENAI_COMPATIBLE -> {
+                    val arr = root.optJSONArray("data") ?: JSONArray()
+                    val isOpenRouter = cleanUrl.contains("openrouter.ai")
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            val id = obj.optString("id").trim()
+                            if (id.isBlank()) continue
+                            if (isOpenRouter) {
+                                val pricing = obj.optJSONObject("pricing")
+                                val promptPrice = pricing?.optString("prompt")?.toDoubleOrNull()
+                                val compPrice = pricing?.optString("completion")?.toDoubleOrNull()
+                                val isFree = id == "openrouter/free" ||
+                                    id.endsWith(":free") ||
+                                    (promptPrice == 0.0 && compPrice == 0.0)
+                                if (isFree && !id.contains("lyria")) add(id)
+                            } else {
+                                if (!id.contains("whisper") && !id.contains("guard") && !id.contains("tts")) add(id)
+                            }
+                        }
+                    }.let { list ->
+                        if (isOpenRouter) list.sortedBy { if (it == "openrouter/free") 0 else 1 }
+                        else list
+                    }
+                }
+            }
+            if (parsed.isEmpty()) {
+                Result.failure(IllegalStateException("Provider returned no compatible chat models."))
+            } else {
+                Result.success(parsed.distinct().take(40))
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Could not parse model list: ${e.message}"))
+        }
+    }
+
+    suspend fun testProvider(provider: AiProviderConfig): AiCompletionResult {
+        val clean = provider.copy(
+            apiKey = AiSanitizer.cleanApiKey(provider.apiKey),
+            baseUrl = AiSanitizer.cleanBaseUrl(provider.baseUrl),
+            model = AiSanitizer.cleanModelId(provider.model)
+        )
+        if (clean.apiKey.isBlank()) {
+            return AiCompletionResult(false, "API key is empty. Paste a key first.", clean.id, clean.model, "EMPTY_KEY")
+        }
+        val res = when (clean.type) {
             AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(
-                provider,
+                clean,
                 listOf(ChatMessage("user", "Reply with exactly PONG")),
-                systemPrompt = "You are a connectivity test. Output PONG."
+                systemPrompt = "You are a connectivity test. Output only PONG."
             )
             AiProviderType.GEMINI_REST -> callGemini(
-                provider,
+                clean,
                 listOf(ChatMessage("user", "Reply with exactly PONG")),
-                systemPrompt = "You are a connectivity test. Output PONG."
+                systemPrompt = "You are a connectivity test. Output only PONG."
             )
         }
-        val ms = System.currentTimeMillis() - start
         return if (res.success) {
-            res.copy(text = "Connected in ${ms}ms — ${res.text.take(60)}")
+            res.copy(text = "Connected in ${res.latencyMs}ms · ${clean.model} · \"${res.text.take(40)}\"")
         } else {
-            res.copy(text = "Failed (${ms}ms): ${res.error ?: "unknown"}")
+            res.copy(text = res.error ?: "Connection failed")
         }
+    }
+
+    suspend fun autoConnect(rawKey: String, customBaseUrl: String? = null): AutoConnectResult {
+        val key = AiSanitizer.cleanApiKey(rawKey)
+        if (key.isBlank()) {
+            val fallback = FreeProviderPresets.defaults().first()
+            return AutoConnectResult(false, fallback, emptyList(), "Paste a valid API key first.")
+        }
+        val detectedId = if (!customBaseUrl.isNullOrBlank()) "custom-openai" else AiSanitizer.detectProviderId(key)
+        val basePreset = FreeProviderPresets.defaults().firstOrNull { it.id == detectedId }
+            ?: FreeProviderPresets.defaults().last()
+        val cfg = basePreset.copy(
+            apiKey = key,
+            baseUrl = AiSanitizer.cleanBaseUrl(customBaseUrl?.takeIf { it.isNotBlank() } ?: basePreset.baseUrl)
+        )
+
+        val modelsRes = fetchAvailableModels(cfg)
+        val models = modelsRes.getOrElse { cfg.fallbackModels.ifEmpty { listOf(cfg.model) } }
+        val candidates = (models.take(3) + cfg.model).distinct()
+
+        var lastError = ""
+        for (modelId in candidates) {
+            val attempt = cfg.copy(model = modelId)
+            val test = testProvider(attempt)
+            if (test.success) {
+                return AutoConnectResult(
+                    success = true,
+                    provider = attempt,
+                    availableModels = models,
+                    message = "Auto-connected ${attempt.displayName} (${attempt.model}) in ${test.latencyMs}ms!",
+                    latencyMs = test.latencyMs
+                )
+            }
+            lastError = test.text
+            if (test.httpCode == 401 || test.httpCode == 403) break
+        }
+
+        val errNote = modelsRes.exceptionOrNull()?.message?.let { "$it | " }.orEmpty()
+        return AutoConnectResult(
+            success = false,
+            provider = cfg.copy(model = models.firstOrNull() ?: cfg.model),
+            availableModels = models,
+            message = "Detected ${cfg.displayName}, but connection failed: $errNote$lastError"
+        )
     }
 
     private suspend fun callOpenAiCompatible(
@@ -226,33 +498,59 @@ class AiRouter(
         val payload = JSONObject()
             .put("model", provider.model)
             .put("messages", msgArray)
-            .put("temperature", 0.4)
+            .put("temperature", 0.5)
             .toString()
 
-        val headers = mutableMapOf<String, String>()
-        if (provider.apiKey.isNotBlank()) {
-            headers["Authorization"] = "Bearer ${provider.apiKey}"
-        }
+        val headers = mutableMapOf(
+            "User-Agent" to UrlConnectionTransport.DEFAULT_USER_AGENT,
+            "Accept" to "application/json",
+            "Authorization" to "Bearer ${provider.apiKey}"
+        )
         if (provider.baseUrl.contains("openrouter.ai")) {
             headers["HTTP-Referer"] = "https://github.com/aszone8511/ROSE-"
             headers["X-Title"] = "ROSE OS"
         }
 
         val url = provider.baseUrl.trimEnd('/') + "/chat/completions"
+        val start = System.currentTimeMillis()
         val res = transport.postJson(url, headers, payload)
+        val latency = System.currentTimeMillis() - start
+
         if (res.code !in 200..299) {
-            return AiCompletionResult(false, "", provider.id, provider.model, "HTTP ${res.code}: ${res.body.take(180)}")
+            return AiCompletionResult(
+                success = false,
+                text = "",
+                providerId = provider.id,
+                model = provider.model,
+                error = AiSanitizer.diagnoseHttpError(res.code, res.body),
+                httpCode = res.code,
+                latencyMs = latency
+            )
         }
         return try {
             val json = JSONObject(res.body)
-            val text = json.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
-                .trim()
-            AiCompletionResult(true, text, provider.id, provider.model)
+            if (json.has("error")) {
+                val msg = AiSanitizer.extractErrorMessage(res.body)
+                return AiCompletionResult(false, "", provider.id, provider.model, "Provider error: $msg", res.code, latency)
+            }
+            val msgObj = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+            val contentAny = msgObj.opt("content")
+            val parsedText = when {
+                contentAny is String && contentAny.isNotBlank() && contentAny != "null" -> contentAny
+                contentAny is JSONArray -> (0 until contentAny.length())
+                    .mapNotNull { contentAny.optJSONObject(it)?.optString("text") }
+                    .joinToString("\n")
+                else -> msgObj.optString("reasoning_content")
+                    .ifBlank { msgObj.optString("reasoning") }
+            }.trim()
+
+            if (parsedText.isBlank()) {
+                AiCompletionResult(false, "", provider.id, provider.model, "Model returned an empty message.", res.code, latency)
+            } else {
+                AiCompletionResult(true, parsedText, provider.id, provider.model, httpCode = res.code, latencyMs = latency)
+            }
         } catch (e: Exception) {
-            AiCompletionResult(false, "", provider.id, provider.model, "Malformed JSON: ${e.message}")
+            AiCompletionResult(false, "", provider.id, provider.model, "Unexpected JSON reply: ${e.message}", res.code, latency)
         }
     }
 
@@ -278,23 +576,48 @@ class AiRouter(
             )
         }
 
-        val url = "${provider.baseUrl.trimEnd('/')}/models/${provider.model}:generateContent?key=${provider.apiKey}"
-        val res = transport.postJson(url, emptyMap(), body.toString())
+        val cleanModel = AiSanitizer.cleanModelId(provider.model)
+        val url = "${provider.baseUrl.trimEnd('/')}/models/$cleanModel:generateContent"
+        val headers = mapOf(
+            "User-Agent" to UrlConnectionTransport.DEFAULT_USER_AGENT,
+            "Accept" to "application/json",
+            "x-goog-api-key" to provider.apiKey
+        )
+        val start = System.currentTimeMillis()
+        val res = transport.postJson(url, headers, body.toString())
+        val latency = System.currentTimeMillis() - start
+
         if (res.code !in 200..299) {
-            return AiCompletionResult(false, "", provider.id, provider.model, "HTTP ${res.code}: ${res.body.take(180)}")
+            return AiCompletionResult(
+                success = false,
+                text = "",
+                providerId = provider.id,
+                model = cleanModel,
+                error = AiSanitizer.diagnoseHttpError(res.code, res.body),
+                httpCode = res.code,
+                latencyMs = latency
+            )
         }
         return try {
             val json = JSONObject(res.body)
-            val text = json.getJSONArray("candidates")
-                .getJSONObject(0)
-                .getJSONObject("content")
-                .getJSONArray("parts")
-                .getJSONObject(0)
-                .getString("text")
-                .trim()
-            AiCompletionResult(true, text, provider.id, provider.model)
+            val candidates = json.optJSONArray("candidates")
+                ?: return AiCompletionResult(false, "", provider.id, cleanModel, "Gemini returned no candidates (possibly safety-blocked).", res.code, latency)
+            val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+            val textParts = mutableListOf<String>()
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                val t = part.optString("text")
+                if (t.isNotBlank()) textParts.add(t)
+            }
+            val finalReply = textParts.joinToString("\n").trim()
+            if (finalReply.isBlank()) {
+                AiCompletionResult(false, "", provider.id, cleanModel, "Gemini returned blank text.", res.code, latency)
+            } else {
+                AiCompletionResult(true, finalReply, provider.id, cleanModel, httpCode = res.code, latencyMs = latency)
+            }
         } catch (e: Exception) {
-            AiCompletionResult(false, "", provider.id, provider.model, "Malformed Gemini JSON: ${e.message}")
+            AiCompletionResult(false, "", provider.id, cleanModel, "Unexpected Gemini reply: ${e.message}", res.code, latency)
         }
     }
 }

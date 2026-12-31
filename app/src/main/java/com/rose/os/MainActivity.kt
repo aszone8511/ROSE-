@@ -6,6 +6,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -75,7 +79,7 @@ private enum class RoseNav(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
     TALK("Talk", Icons.Rounded.AutoAwesome),
     WORLD("World", Icons.Rounded.Hub),
-    MORE("More", Icons.Rounded.Tune)
+    STUDIO("Studio", Icons.Rounded.Tune)
 }
 
 private enum class WorldSubTab(val label: String) {
@@ -120,6 +124,7 @@ private fun RoseOsShell(
     val scope = rememberCoroutineScope()
     val statuses by app.registry.statusesFlow.collectAsState()
     val providers by app.cachedProviders.collectAsState()
+    val preferredId by app.preferredProviderId.collectAsState()
     val isListening by app.voiceEngine.isListening.collectAsState()
     val rmsLevel by app.voiceEngine.rmsLevel.collectAsState()
     val voiceError by app.voiceEngine.voiceError.collectAsState()
@@ -141,10 +146,8 @@ private fun RoseOsShell(
     }
     var isBusy by remember { mutableStateOf(false) }
     var nextId by remember { mutableLongStateOf(2L) }
-
     val chatEntries = remember { mutableStateListOf<UiChatEntry>() }
 
-    // Async startup load so app launches instantaneously with zero main-thread stutter!
     LaunchedEffect(Unit) {
         val loadedApps = withContext(Dispatchers.IO) { app.appLauncher.loadInstalledApps() }
         val bat = withContext(Dispatchers.IO) { app.systemBridge.batteryPercent() }
@@ -164,20 +167,22 @@ private fun RoseOsShell(
                         title = m.title,
                         text = m.body,
                         badge = m.badge,
-                        planSteps = m.planSteps
+                        planSteps = m.planSteps,
+                        animateTyping = false
                     )
                 )
             }
-            nextId = (savedChat.maxOf { it.id } + 1L)
+            nextId = savedChat.maxOf { it.id } + 1L
         } else {
             chatEntries.add(
                 UiChatEntry(
                     id = 1L,
                     fromUser = false,
                     agentId = CoreAgentId.ROSE,
-                    title = "ROSE OS ONLINE",
-                    text = "Welcome back, ${activeUser.displayName}. I now work offline for built-in commands too! Try 'help', 'status', 'calculate 25 * 48', 'Remember ...', 'Open Settings', 'Open the office', or 'Show me the whole structure'.",
-                    badge = "v2.0 READY"
+                    title = "ROSE OS · AURA v3.0",
+                    text = "Welcome back, ${activeUser.displayName}. Tap SETUP AI to auto-connect any free cloud key (OpenRouter, Gemini, Groq, or NVIDIA) in one tap—live models are fetched directly from the provider.",
+                    badge = "ONLINE",
+                    animateTyping = true
                 )
             )
         }
@@ -205,8 +210,7 @@ private fun RoseOsShell(
         }
 
         val userTitle = activeUser.displayName.uppercase()
-        val userEntryId = nextId++
-        chatEntries.add(UiChatEntry(userEntryId, true, selectedCore, userTitle, text))
+        chatEntries.add(UiChatEntry(nextId++, true, selectedCore, userTitle, text))
         scope.launch(Dispatchers.IO) { app.db.saveChatMessage(true, selectedCore.name, userTitle, text, null, emptyList()) }
 
         currentNav = RoseNav.TALK
@@ -217,7 +221,7 @@ private fun RoseOsShell(
             app.selfImprovement.lessons().firstOrNull()?.let { lesson ->
                 withContext(Dispatchers.IO) { app.db.saveLesson(lesson) }
             }
-            val title = "${result.routedTo.name} • ${result.department.shortName.uppercase()}"
+            val title = "${result.routedTo.name} · ${result.department.shortName.uppercase()}"
             val badge = if (result.ultronAudit.approved) "ULTRON OK" else "CHECK"
             chatEntries.add(
                 UiChatEntry(
@@ -227,20 +231,19 @@ private fun RoseOsShell(
                     title = title,
                     text = result.replyText,
                     badge = badge,
-                    planSteps = result.planSteps
+                    planSteps = result.planSteps,
+                    animateTyping = true
                 )
             )
             withContext(Dispatchers.IO) {
                 app.db.saveChatMessage(false, result.routedTo.name, title, result.replyText, badge, result.planSteps)
             }
-            if (speakReplies || fromVoice) {
-                app.voiceEngine.speak(result.replyText.take(220))
-            }
+            if (speakReplies || fromVoice) app.voiceEngine.speak(result.replyText.take(220))
             isBusy = false
         }
     }
 
-    val coreAccent = RoseColors.accentFor(
+    val targetAccent = RoseColors.accentFor(
         when (currentNav) {
             RoseNav.WORLD -> when (worldTab) {
                 WorldSubTab.OFFICE -> CoreAgentId.JARVIS
@@ -250,8 +253,11 @@ private fun RoseOsShell(
             else -> selectedCore
         }
     )
+    // Smooth 550ms atmospheric color cross-fade across the entire OS!
+    val coreAccent by animateColorAsState(targetAccent, tween(550), label = "os-accent")
 
-    val readyAiCount = providers.count { it.apiKey.isNotBlank() }
+    val readyProviders = providers.filter { it.apiKey.isNotBlank() }
+    val activeProvider = readyProviders.firstOrNull { it.id == preferredId } ?: readyProviders.minByOrNull { it.priority }
 
     SciFiBackdrop(accent = coreAccent) {
         Box(
@@ -260,113 +266,119 @@ private fun RoseOsShell(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            when (currentNav) {
-                RoseNav.HOME -> HomeLauncherScreen(
-                    installedApps = installedApps,
-                    appLauncher = app.appLauncher,
-                    vault = app.vault,
-                    activeCore = selectedCore,
-                    coreState = statuses[selectedCore.nodeId]?.state ?: AgentRuntimeState.IDLE,
-                    batteryPercent = batteryPercent,
-                    freeStorageGb = freeStorageGb,
-                    activeAgentCount = app.registry.activeCount(),
-                    isListening = isListening,
-                    rmsLevel = rmsLevel,
-                    voiceError = voiceError,
-                    onLaunchApp = { app.appLauncher.launchPackage(it.packageName) },
-                    onVoiceTap = { app.voiceEngine.startSingleListen { heard -> handlePrompt(heard, fromVoice = true) } },
-                    onOpenLockOverlay = onOpenLockOverlay,
-                    onOpenAgentChat = { currentNav = RoseNav.TALK },
-                    onOpenWorld = { currentNav = RoseNav.WORLD }
-                )
+            Crossfade(targetState = currentNav, animationSpec = tween(260), label = "nav-fade") { nav ->
+                when (nav) {
+                    RoseNav.HOME -> HomeLauncherScreen(
+                        installedApps = installedApps,
+                        appLauncher = app.appLauncher,
+                        vault = app.vault,
+                        activeCore = selectedCore,
+                        coreState = statuses[selectedCore.nodeId]?.state ?: AgentRuntimeState.IDLE,
+                        batteryPercent = batteryPercent,
+                        freeStorageGb = freeStorageGb,
+                        activeAgentCount = app.registry.activeCount(),
+                        aiReadyCount = readyProviders.size,
+                        isListening = isListening,
+                        rmsLevel = rmsLevel,
+                        voiceError = voiceError,
+                        onLaunchApp = { app.appLauncher.launchPackage(it.packageName) },
+                        onVoiceTap = { app.voiceEngine.startSingleListen { heard -> handlePrompt(heard, fromVoice = true) } },
+                        onOpenLockOverlay = onOpenLockOverlay,
+                        onOpenAgentChat = { currentNav = RoseNav.TALK },
+                        onOpenAiSetup = { currentNav = RoseNav.STUDIO }
+                    )
 
-                RoseNav.TALK -> CoreAgentWorkspaceScreen(
-                    registry = app.registry,
-                    selectedCore = selectedCore,
-                    onSelectCore = { selectedCore = it },
-                    activeUser = activeUser,
-                    chatEntries = chatEntries,
-                    isBusy = isBusy,
-                    isListening = isListening,
-                    rmsLevel = rmsLevel,
-                    speakReplies = speakReplies,
-                    onToggleSpeak = {
-                        speakReplies = !speakReplies
-                        app.vault.putString("speak_replies", speakReplies.toString())
-                        if (!speakReplies) app.voiceEngine.stopSpeaking()
-                    },
-                    onClearChat = {
-                        chatEntries.clear()
-                        scope.launch(Dispatchers.IO) { app.db.clearChatMessages() }
-                    },
-                    configuredProviderSummary = if (readyAiCount > 0) "$readyAiCount AI + offline" else "Offline brain",
-                    onSendPrompt = { handlePrompt(it, fromVoice = false) },
-                    onVoiceInput = { app.voiceEngine.startSingleListen { heard -> handlePrompt(heard, fromVoice = true) } }
-                )
+                    RoseNav.TALK -> CoreAgentWorkspaceScreen(
+                        registry = app.registry,
+                        selectedCore = selectedCore,
+                        onSelectCore = { selectedCore = it },
+                        activeUser = activeUser,
+                        chatEntries = chatEntries,
+                        isBusy = isBusy,
+                        isListening = isListening,
+                        rmsLevel = rmsLevel,
+                        speakReplies = speakReplies,
+                        onToggleSpeak = {
+                            speakReplies = !speakReplies
+                            app.vault.putString("speak_replies", speakReplies.toString())
+                            if (!speakReplies) app.voiceEngine.stopSpeaking()
+                        },
+                        onClearChat = {
+                            chatEntries.clear()
+                            scope.launch(Dispatchers.IO) { app.db.clearChatMessages() }
+                        },
+                        activeProvider = activeProvider,
+                        readyProviders = readyProviders,
+                        onSwitchProvider = { app.setPreferredProvider(it) },
+                        onOpenAiSetup = { currentNav = RoseNav.STUDIO },
+                        onSendPrompt = { handlePrompt(it, fromVoice = false) },
+                        onVoiceInput = { app.voiceEngine.startSingleListen { heard -> handlePrompt(heard, fromVoice = true) } }
+                    )
 
-                RoseNav.WORLD -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .padding(bottom = 78.dp)
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        WorldSubTab.entries.forEach { tab ->
-                            val sel = tab == worldTab
-                            val tAccent = when (tab) {
-                                WorldSubTab.OFFICE -> RoseColors.JarvisGold
-                                WorldSubTab.GALAXY -> Color(0xFFC084FC)
-                                WorldSubTab.MARKET -> RoseColors.FridayCyan
+                    RoseNav.WORLD -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .padding(bottom = 80.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WorldSubTab.entries.forEach { tab ->
+                                val sel = tab == worldTab
+                                val tAccent = when (tab) {
+                                    WorldSubTab.OFFICE -> RoseColors.JarvisGold
+                                    WorldSubTab.GALAXY -> RoseColors.NeuralViolet
+                                    WorldSubTab.MARKET -> RoseColors.FridayCyan
+                                }
+                                Text(
+                                    tab.label,
+                                    color = if (sel) Color.White else RoseColors.TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (sel) tAccent.copy(alpha = 0.25f) else RoseColors.Glass)
+                                        .border(0.9.dp, if (sel) tAccent else RoseColors.GlassBorder, RoundedCornerShape(14.dp))
+                                        .clickable { worldTab = tab }
+                                        .padding(vertical = 8.dp)
+                                )
                             }
-                            Text(
-                                tab.label,
-                                color = if (sel) Color.White else RoseColors.TextMuted,
-                                fontSize = 11.sp,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (sel) tAccent.copy(alpha = 0.25f) else RoseColors.Glass)
-                                    .border(1.dp, if (sel) tAccent else RoseColors.GlassBorder, RoundedCornerShape(14.dp))
-                                    .clickable { worldTab = tab }
-                                    .padding(vertical = 8.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            when (worldTab) {
+                                WorldSubTab.OFFICE -> VirtualOfficeScreen(registry = app.registry)
+                                WorldSubTab.GALAXY -> GalaxyStructureScreen(registry = app.registry)
+                                WorldSubTab.MARKET -> MarketplaceScreen(
+                                    marketplace = app.marketplace,
+                                    githubClient = app.githubClient,
+                                    mcpClient = app.mcpClient,
+                                    onPersist = { scope.launch(Dispatchers.IO) { app.persistMarketplace() } }
+                                )
+                            }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        when (worldTab) {
-                            WorldSubTab.OFFICE -> VirtualOfficeScreen(registry = app.registry)
-                            WorldSubTab.GALAXY -> GalaxyStructureScreen(registry = app.registry)
-                            WorldSubTab.MARKET -> MarketplaceScreen(
-                                marketplace = app.marketplace,
-                                githubClient = app.githubClient,
-                                mcpClient = app.mcpClient,
-                                onPersist = { scope.launch(Dispatchers.IO) { app.persistMarketplace() } }
-                            )
-                        }
-                    }
-                }
 
-                RoseNav.MORE -> SetupAndVisionScreen(
-                    app = app,
-                    activeUser = activeUser,
-                    onActiveUserChanged = { activeUser = it },
-                    onOpenLockOverlay = onOpenLockOverlay,
-                    onStartVoiceService = onStartVoiceService
-                )
+                    RoseNav.STUDIO -> SetupAndVisionScreen(
+                        app = app,
+                        activeUser = activeUser,
+                        onActiveUserChanged = { activeUser = it },
+                        onOpenLockOverlay = onOpenLockOverlay,
+                        onStartVoiceService = onStartVoiceService
+                    )
+                }
             }
 
-            // Ultra-minimalist 4-destination floating pill
+            // Whisper-quiet floating frosted command dock
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 10.dp)
                     .clip(RoundedCornerShape(28.dp))
-                    .background(Color(0xE00A101F))
-                    .border(1.dp, coreAccent.copy(alpha = 0.34f), RoundedCornerShape(28.dp))
+                    .background(Color(0xE8070C18))
+                    .border(0.9.dp, coreAccent.copy(alpha = 0.36f), RoundedCornerShape(28.dp))
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically

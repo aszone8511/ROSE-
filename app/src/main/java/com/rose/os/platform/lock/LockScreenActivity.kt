@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -57,16 +58,21 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.rose.os.R
 import com.rose.os.RoseApplication
+import com.rose.os.ui.components.LuminousBadge
+import com.rose.os.ui.theme.RoseColors
 import com.rose.os.ui.theme.RoseTheme
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 class LockScreenActivity : FragmentActivity() {
 
     private var failedAttempts by mutableIntStateOf(0)
-    private var statusMessage by mutableStateOf("Owner verification protects private files, tools & code.")
+    private var statusMessage by mutableStateOf("Owner verification guards private files, tools & source code.")
     private var guestMode by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,7 +100,7 @@ class LockScreenActivity : FragmentActivity() {
                     onOwnerUnlock = { promptBiometricUnlock(app) },
                     onGuestAccess = {
                         guestMode = true
-                        statusMessage = "Guest mode active — private data & settings stay locked."
+                        statusMessage = "Guest mode active — private data & studio stay locked."
                         app.db.logSecurityEvent("GUEST_ACCESS", "Guest mode opened on lock overlay")
                     },
                     onExit = { finish() }
@@ -108,7 +114,7 @@ class LockScreenActivity : FragmentActivity() {
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
         if (manager.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
-            statusMessage = "No phone PIN/fingerprint set yet. Add a screen lock in Android Settings, or tap Guest Mode to exit preview."
+            statusMessage = "No phone PIN/fingerprint configured yet. Set a screen lock in Android Settings."
             return
         }
 
@@ -127,7 +133,7 @@ class LockScreenActivity : FragmentActivity() {
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     failedAttempts += 1
                     app.db.logSecurityEvent("UNLOCK_FAILED", "Attempt #$failedAttempts: $errString")
-                    statusMessage = "Authentication failed ($failedAttempts): $errString"
+                    statusMessage = "Verification failed ($failedAttempts): $errString"
                     if (failedAttempts >= 3) sendSecurityAlert(failedAttempts)
                 }
 
@@ -191,98 +197,88 @@ private fun RoseLockScreenView(
         }
     }
 
-    val transition = rememberInfiniteTransition(label = "lock-ring")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(9500, easing = LinearEasing), RepeatMode.Restart),
-        label = "angle"
-    )
-    val accent = if (failedAttempts >= 3) Color(0xFFFF2E4C) else if (guestMode) Color(0xFF00E5FF) else Color(0xFFFF4D8D)
+    val transition = rememberInfiniteTransition(label = "lock-aura")
+    val angle by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart), label = "angle")
+    val scan by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(3800, easing = LinearEasing), RepeatMode.Reverse), label = "iris-scan")
+    val accent = if (failedAttempts >= 3) RoseColors.UltronCrimson else if (guestMode) RoseColors.FridayCyan else RoseColors.RosePrimary
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(listOf(accent.copy(alpha = 0.24f), Color(0xFF060A14), Color(0xFF04060B)))
-            )
+            .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.22f), Color(0xFF060A14), RoseColors.Void)))
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            Text(nowTime, color = Color.White, fontSize = 60.sp, fontWeight = FontWeight.Thin, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp)
-            Text(nowDate, color = Color(0xFFA8B3CF), fontSize = 12.sp, letterSpacing = 3.sp)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            LuminousBadge(
+                text = if (guestMode) "GUEST MODE" else if (failedAttempts >= 3) "ALERT · $failedAttempts FAILED" else "BIOMETRIC SHIELD",
+                color = accent,
+                pulsing = true
+            )
+            Text(nowTime, color = Color.White, fontSize = 68.sp, fontWeight = FontWeight.Thin, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp)
+            Text(nowDate, color = RoseColors.TextMuted, fontSize = 11.sp, letterSpacing = 3.sp)
 
-            Box(modifier = Modifier.size(216.dp), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(230.dp), contentAlignment = Alignment.Center) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val c = Offset(size.width / 2f, size.height / 2f)
-                    drawCircle(accent.copy(alpha = 0.16f), radius = size.minDimension * 0.45f, center = c, style = Stroke(2f))
-                    drawArc(accent, startAngle = angle, sweepAngle = 120f, useCenter = false, style = Stroke(6f, cap = StrokeCap.Round))
-                    drawArc(Color(0xFF00E5FF), startAngle = -angle * 1.35f, sweepAngle = 82f, useCenter = false, style = Stroke(3.5f, cap = StrokeCap.Round))
+                    val r = size.minDimension * 0.44f
+                    // Outer iris ticks
+                    for (i in 0 until 32) {
+                        val rad = (i * 11.25f + angle * 0.2f) * PI / 180.0
+                        drawLine(
+                            accent.copy(alpha = if (i % 4 == 0) 0.7f else 0.22f),
+                            Offset(c.x + cos(rad).toFloat() * (r * 0.90f), c.y + sin(rad).toFloat() * (r * 0.90f)),
+                            Offset(c.x + cos(rad).toFloat() * (r * 0.98f), c.y + sin(rad).toFloat() * (r * 0.98f)),
+                            if (i % 4 == 0) 2.2f else 1f
+                        )
+                    }
+                    drawArc(accent, startAngle = angle, sweepAngle = 118f, useCenter = false, style = Stroke(5f, cap = StrokeCap.Round))
+                    drawArc(RoseColors.FridayCyan, startAngle = -angle * 1.4f, sweepAngle = 78f, useCenter = false, style = Stroke(3f, cap = StrokeCap.Round))
+                    // Sweeping horizontal biometric laser scanline
+                    val sy = (c.y - r * 0.65f) + (r * 1.3f * scan)
+                    drawRect(
+                        brush = Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.5f), Color.Transparent), sy - 10f, sy + 10f),
+                        topLeft = Offset(c.x - r * 0.65f, sy - 10f),
+                        size = Size(r * 1.3f, 20f)
+                    )
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("ROSE", color = accent, fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = 6.sp)
-                    Text(
-                        if (guestMode) "GUEST MODE" else if (failedAttempts >= 3) "SECURITY ALERT" else "SHIELD ACTIVE",
-                        color = Color.White.copy(alpha = 0.82f),
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        letterSpacing = 2.sp
-                    )
+                    Text("ROSE", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = 7.sp)
+                    Text("AURA LOCK", color = accent, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 2.sp)
                 }
             }
 
-            Text(
-                statusMessage,
-                color = if (failedAttempts >= 3) Color(0xFFFF8A9B) else Color(0xFFD7DFEF),
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center
-            )
+            Text(statusMessage, color = if (failedAttempts >= 3) Color(0xFFFF8A9B) else RoseColors.TextSecondary, fontSize = 12.5.sp, textAlign = TextAlign.Center)
 
-            Spacer(Modifier.height(6.dp))
-
+            Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(24.dp))
                         .background(accent)
                         .clickable { onOwnerUnlock() }
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                ) {
-                    Text("Unlock Owner", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                }
+                        .padding(horizontal = 22.dp, vertical = 12.dp)
+                ) { Text("Verify Owner", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(24.dp))
-                        .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.6f), RoundedCornerShape(24.dp))
+                        .border(1.dp, RoseColors.FridayCyan.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
                         .clickable { onGuestAccess() }
                         .padding(horizontal = 18.dp, vertical = 12.dp)
-                ) {
-                    Text("Guest Mode", color = Color(0xFF00E5FF), fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                }
+                ) { Text("Guest Mode", color = RoseColors.FridayCyan, fontWeight = FontWeight.Medium, fontSize = 13.sp) }
             }
 
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(18.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(18.dp))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(18.dp))
                     .clickable { onExit() }
                     .padding(horizontal = 16.dp, vertical = 7.dp)
-            ) {
-                Text(if (guestMode) "Enter Limited Mode" else "Close Preview", color = Color.White.copy(alpha = 0.72f), fontSize = 11.sp)
-            }
+            ) { Text(if (guestMode) "Enter Limited Preview" else "Close Overlay", color = Color.White.copy(alpha = 0.72f), fontSize = 11.sp) }
 
-            Text(
-                "Runs alongside Android's hardware lock screen — never disables phone security.",
-                color = Color(0xFF7B87A4),
-                fontSize = 11.sp,
-                textAlign = TextAlign.Center
-            )
+            Text("Operates alongside Android's hardware lock screen.", color = RoseColors.TextMuted, fontSize = 10.sp)
         }
     }
 }

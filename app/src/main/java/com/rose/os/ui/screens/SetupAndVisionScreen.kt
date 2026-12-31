@@ -1,7 +1,9 @@
 package com.rose.os.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -21,6 +23,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -45,6 +50,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rose.os.RoseApplication
 import com.rose.os.core.ai.AiRouter
+import com.rose.os.core.ai.AiSanitizer
 import com.rose.os.core.ai.FreeProviderPresets
 import com.rose.os.core.security.AccessLevel
 import com.rose.os.core.security.RoseCapability
@@ -53,6 +59,7 @@ import com.rose.os.core.security.UserProfile
 import com.rose.os.platform.accessibility.RoseAccessibilityService
 import com.rose.os.platform.system.RoseNotificationListenerService
 import com.rose.os.ui.components.GlassCard
+import com.rose.os.ui.components.LuminousBadge
 import com.rose.os.ui.components.RoseHudInput
 import com.rose.os.ui.theme.RoseColors
 import kotlinx.coroutines.Dispatchers
@@ -79,14 +86,25 @@ fun SetupAndVisionScreen(
     val scope = rememberCoroutineScope()
     val accConnected by RoseAccessibilityService.isConnected.collectAsState()
     val notifConnected by RoseNotificationListenerService.isConnected.collectAsState()
+    val preferredId by app.preferredProviderId.collectAsState()
+    val cachedProviders by app.cachedProviders.collectAsState()
 
     var activeTab by remember { mutableStateOf(SetupTab.AI) }
     var tick by remember { mutableIntStateOf(0) }
-    var statusNote by remember { mutableStateOf("100% free setup — keys are encrypted inside Android Keystore.") }
+    var statusNote by remember { mutableStateOf("Cloud AI only — paste any free key to auto-detect, fetch live models, and verify.") }
+    var smartKey by remember { mutableStateOf("") }
+    var smartBusy by remember { mutableStateOf(false) }
     var showCameraPreview by remember { mutableStateOf(false) }
     var newGuestName by remember { mutableStateOf("") }
     var isRecordingVoice by remember { mutableStateOf(false) }
-    var testResultMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var testResultMap by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
+    var modelsMap by remember {
+        mutableStateOf(
+            FreeProviderPresets.defaults().associate { p ->
+                p.id to app.loadDiscoveredModels(p.id).ifEmpty { p.fallbackModels }
+            }
+        )
+    }
 
     var hasCameraPerm by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -114,13 +132,24 @@ fun SetupAndVisionScreen(
             .fillMaxSize()
             .imePadding()
             .padding(horizontal = 14.dp, vertical = 10.dp)
-            .padding(bottom = 78.dp)
+            .padding(bottom = 80.dp)
     ) {
-        Text("CONTROL STUDIO", color = RoseColors.RosePrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-        Text(statusNote, color = RoseColors.TextMuted, fontSize = 11.sp)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("CONTROL STUDIO", color = RoseColors.RosePrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+            LuminousBadge(
+                text = if (app.readyProviderCount() > 0) "${app.readyProviderCount()} AI SAVED" else "NO AI KEY",
+                color = if (app.readyProviderCount() > 0) RoseColors.Success else RoseColors.Warning,
+                pulsing = app.readyProviderCount() == 0
+            )
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(statusNote, color = RoseColors.TextSecondary, fontSize = 11.sp)
+        app.vault.lastVaultWarning?.let { warn ->
+            Text("⚠ $warn", color = RoseColors.Warning, fontSize = 10.sp)
+        }
         Spacer(Modifier.height(8.dp))
 
-        // Clean 4-tab switcher replacing cluttered v1 wall
+        // Clean 4-tab bar
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SetupTab.entries.forEach { tab ->
                 val sel = tab == activeTab
@@ -129,14 +158,14 @@ fun SetupAndVisionScreen(
                     color = if (sel) Color.White else RoseColors.TextMuted,
                     fontSize = 11.sp,
                     fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (sel) RoseColors.RosePrimary.copy(alpha = 0.28f) else RoseColors.Glass)
-                        .border(1.dp, if (sel) RoseColors.RosePrimary else RoseColors.GlassBorder, RoundedCornerShape(14.dp))
+                        .border(0.9.dp, if (sel) RoseColors.RosePrimary else RoseColors.GlassBorder, RoundedCornerShape(14.dp))
                         .clickable { activeTab = tab }
-                        .padding(vertical = 8.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        .padding(vertical = 8.dp)
                 )
             }
         }
@@ -146,46 +175,199 @@ fun SetupAndVisionScreen(
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (activeTab) {
                 SetupTab.AI -> {
+                    // 1-Tap SMART CONNECT Hero Card
                     item {
-                        FreeProviderPresets.defaults().forEach { preset ->
-                            var keyText by remember(preset.id, tick) { mutableStateOf(app.vault.getSecret("api_key_${preset.id}")) }
-                            var modelText by remember(preset.id, tick) { mutableStateOf(app.vault.getString("model_${preset.id}", preset.model)) }
-                            val isLocal = preset.baseUrl.startsWith("http://127.0.0.1")
-                            val testMsg = testResultMap[preset.id]
-                            GlassCard(accent = RoseColors.JarvisGold, showBrackets = true, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(preset.displayName, color = RoseColors.JarvisGold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    RoseHudInput(modelText, { modelText = it }, "Model name", RoseColors.JarvisGold)
-                                    if (!isLocal) {
-                                        RoseHudInput(keyText, { keyText = it }, "Paste free API key", RoseColors.JarvisGold, isPassword = true)
-                                    } else {
-                                        Text("Runs offline at ${preset.baseUrl} (no key needed)", color = RoseColors.TextMuted, fontSize = 10.sp)
+                        GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("⚡ SMART CONNECT", color = RoseColors.FridayCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                                    Text("AUTO-DETECT", color = RoseColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                }
+                                Text(
+                                    "Paste any free API key (OpenRouter sk-or-..., Gemini AIza..., Groq gsk_..., NVIDIA nvapi-...). ROSE detects the provider, pulls live working models, tests latency, and saves it automatically.",
+                                    color = RoseColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    RoseHudInput(
+                                        value = smartKey,
+                                        onValueChange = { smartKey = it },
+                                        placeholder = "Paste API key here...",
+                                        accent = RoseColors.FridayCyan,
+                                        isPassword = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StudioBtn(
+                                        label = if (smartBusy) "Testing..." else "Connect",
+                                        color = RoseColors.FridayCyan,
+                                        enabled = !smartBusy && smartKey.isNotBlank()
+                                    ) {
+                                        smartBusy = true
+                                        val raw = smartKey
+                                        statusNote = "Detecting provider & fetching live models..."
+                                        scope.launch {
+                                            val result = AiRouter(emptyList(), app.transport).autoConnect(raw)
+                                            if (result.availableModels.isNotEmpty()) {
+                                                modelsMap = modelsMap + (result.provider.id to result.availableModels)
+                                                app.saveDiscoveredModels(result.provider.id, result.availableModels)
+                                            }
+                                            if (result.success) {
+                                                app.saveProviderConfig(
+                                                    result.provider.id,
+                                                    result.provider.apiKey,
+                                                    result.provider.model,
+                                                    result.provider.baseUrl
+                                                )
+                                                app.setPreferredProvider(result.provider.id)
+                                                smartKey = ""
+                                                testResultMap = testResultMap + (result.provider.id to (true to result.message))
+                                                statusNote = result.message
+                                                tick++
+                                            } else {
+                                                testResultMap = testResultMap + (result.provider.id to (false to result.message))
+                                                statusNote = result.message
+                                            }
+                                            smartBusy = false
+                                        }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        StudioBtn("Save", RoseColors.JarvisGold) {
-                                            app.vault.putSecret("api_key_${preset.id}", keyText.trim())
-                                            app.vault.putString("model_${preset.id}", modelText.trim())
-                                            app.refreshProviderCache()
-                                            statusNote = "Saved ${preset.displayName} securely."
+                                }
+                                if (smartKey.isNotBlank()) {
+                                    val guessed = AiSanitizer.detectProviderId(smartKey)
+                                    Text(
+                                        "Detected key type: ${FreeProviderPresets.defaults().firstOrNull { it.id == guessed }?.displayName ?: guessed}",
+                                        color = RoseColors.Success,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Individual verified cloud provider cards with LIVE model picker
+                    items(cachedProviders.size) { idx ->
+                        val preset = cachedProviders[idx]
+                        val isDefault = preset.id == preferredId || (preferredId.isBlank() && preset.apiKey.isNotBlank() && idx == cachedProviders.indexOfFirst { it.apiKey.isNotBlank() })
+                        var keyText by remember(preset.id, tick) { mutableStateOf(preset.apiKey) }
+                        var modelText by remember(preset.id, tick) { mutableStateOf(preset.model) }
+                        var urlText by remember(preset.id, tick) { mutableStateOf(preset.baseUrl) }
+                        var busy by remember(preset.id) { mutableStateOf(false) }
+                        val liveModels = modelsMap[preset.id].orEmpty()
+                        val testOutcome = testResultMap[preset.id]
+                        val cardAccent = if (isDefault) RoseColors.Success else if (preset.apiKey.isNotBlank()) RoseColors.JarvisGold else RoseColors.GlassBorder
+
+                        GlassCard(accent = cardAccent, showBrackets = isDefault, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(preset.displayName, color = if (isDefault) RoseColors.Success else RoseColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (isDefault) {
+                                            LuminousBadge("DEFAULT", RoseColors.Success)
+                                        }
+                                        if (preset.getKeyUrl.isNotBlank()) {
+                                            Text(
+                                                "Get Key ↗",
+                                                color = RoseColors.FridayCyan,
+                                                fontSize = 10.sp,
+                                                modifier = Modifier.clickable {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(preset.getKeyUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                RoseHudInput(keyText, { keyText = it }, "Paste API key", cardAccent, isPassword = true)
+                                RoseHudInput(modelText, { modelText = it }, "Model ID (or tap Fetch Models)", cardAccent)
+                                if (preset.id == "custom-openai") {
+                                    RoseHudInput(urlText, { urlText = it }, "Base URL (e.g. https://router.huggingface.co/v1)", cardAccent)
+                                }
+
+                                // Clickable LIVE model picker chips!
+                                if (liveModels.isNotEmpty()) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        items(liveModels.take(16)) { mId ->
+                                            val active = mId == modelText.trim()
+                                            Text(
+                                                mId.substringAfterLast("/"),
+                                                color = if (active) Color.White else RoseColors.TextMuted,
+                                                fontSize = 9.5.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (active) RoseColors.FridayCyan.copy(alpha = 0.28f) else RoseColors.Void)
+                                                    .border(0.8.dp, if (active) RoseColors.FridayCyan else RoseColors.GlassBorder, RoundedCornerShape(10.dp))
+                                                    .clickable { modelText = mId }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StudioBtn("Fetch Models", RoseColors.JarvisGold, enabled = !busy) {
+                                        busy = true
+                                        val cand = preset.copy(apiKey = AiSanitizer.cleanApiKey(keyText), baseUrl = AiSanitizer.cleanBaseUrl(urlText))
+                                        statusNote = "Fetching live models from ${preset.displayName}..."
+                                        scope.launch {
+                                            val res = AiRouter(emptyList(), app.transport).fetchAvailableModels(cand)
+                                            res.onSuccess { list ->
+                                                modelsMap = modelsMap + (preset.id to list)
+                                                app.saveDiscoveredModels(preset.id, list)
+                                                if (list.isNotEmpty() && modelText !in list) modelText = list.first()
+                                                statusNote = "Found ${list.size} active model(s) on ${preset.displayName}!"
+                                                testResultMap = testResultMap + (preset.id to (true to "Loaded ${list.size} live models — tap a chip to select."))
+                                            }.onFailure { err ->
+                                                testResultMap = testResultMap + (preset.id to (false to (err.message ?: "Failed to fetch models")))
+                                                statusNote = err.message ?: "Failed to fetch models."
+                                            }
+                                            busy = false
+                                        }
+                                    }
+                                    StudioBtn("Test", RoseColors.FridayCyan, enabled = !busy) {
+                                        busy = true
+                                        val cand = preset.copy(
+                                            apiKey = AiSanitizer.cleanApiKey(keyText),
+                                            model = AiSanitizer.cleanModelId(modelText),
+                                            baseUrl = AiSanitizer.cleanBaseUrl(urlText)
+                                        )
+                                        testResultMap = testResultMap + (preset.id to (true to "Pinging ${cand.model}..."))
+                                        scope.launch {
+                                            val res = AiRouter(listOf(cand), app.transport).testProvider(cand)
+                                            testResultMap = testResultMap + (preset.id to (res.success to res.text))
+                                            statusNote = res.text
+                                            if (res.success) {
+                                                app.saveProviderConfig(cand.id, cand.apiKey, cand.model, cand.baseUrl)
+                                                tick++
+                                            }
+                                            busy = false
+                                        }
+                                    }
+                                    StudioBtn("Save", RoseColors.RosePrimary) {
+                                        app.saveProviderConfig(preset.id, keyText, modelText, urlText)
+                                        statusNote = "Saved ${preset.displayName} (${AiSanitizer.cleanModelId(modelText)})."
+                                        tick++
+                                    }
+                                    if (!isDefault && keyText.isNotBlank()) {
+                                        StudioBtn("Use", RoseColors.Success) {
+                                            app.saveProviderConfig(preset.id, keyText, modelText, urlText)
+                                            app.setPreferredProvider(preset.id)
+                                            statusNote = "Switched default AI to ${preset.displayName}!"
                                             tick++
                                         }
-                                        StudioBtn("Test Connection", RoseColors.FridayCyan) {
-                                            val candidate = preset.copy(apiKey = keyText.trim(), model = modelText.trim())
-                                            testResultMap = testResultMap + (preset.id to "Testing...")
-                                            scope.launch {
-                                                val res = AiRouter(listOf(candidate), app.transport).testProvider(candidate)
-                                                testResultMap = testResultMap + (preset.id to res.text)
-                                            }
-                                        }
                                     }
-                                    if (!testMsg.isNullOrBlank()) {
-                                        Text(
-                                            testMsg,
-                                            color = if (testMsg.startsWith("Connected")) RoseColors.Success else RoseColors.Warning,
-                                            fontSize = 10.sp,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                    }
+                                }
+
+                                if (testOutcome != null) {
+                                    Text(
+                                        testOutcome.second,
+                                        color = if (testOutcome.first) RoseColors.Success else RoseColors.Danger,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
                         }
@@ -195,15 +377,14 @@ fun SetupAndVisionScreen(
                 SetupTab.PHONE -> {
                     item {
                         GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Text("SYSTEM BRIDGES", color = RoseColors.FridayCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("SYSTEM BRIDGES", color = RoseColors.FridayCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
                                 StatusLine("Accessibility (See & Tap)", accConnected)
                                 StatusLine("Notification Awareness", notifConnected)
                                 StatusLine("Microphone Permission", hasMicPerm)
                                 StatusLine("Camera Permission", hasCameraPerm)
                                 StatusLine("Termux Installed", app.termuxBridge.isTermuxInstalled())
                                 StatusLine("Termux:API Installed", app.termuxBridge.isTermuxApiInstalled())
-                                Spacer(Modifier.height(4.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StudioBtn("Grant Mic/Cam", RoseColors.RosePrimary) {
                                         permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS))
@@ -221,7 +402,6 @@ fun SetupAndVisionScreen(
                             }
                         }
                     }
-
                     item {
                         GlassCard(accent = RoseColors.RosePrimary, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -260,14 +440,14 @@ fun SetupAndVisionScreen(
                     item {
                         GlassCard(accent = RoseColors.Success, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("MULTI-USER VOICE RECOGNITION", color = RoseColors.Success, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                                Text("Tap Enroll while speaking normally for 2 seconds. Sensitive actions still require Android Biometric/PIN.", color = RoseColors.TextMuted, fontSize = 10.sp)
+                                Text("MULTI-USER VOICE PROFILES", color = RoseColors.Success, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                                Text("Tap Enroll while speaking clearly for 2s. Sensitive actions always require Android Biometric/PIN.", color = RoseColors.TextMuted, fontSize = 10.sp)
                                 users.forEach { user ->
                                     GlassCard(accent = if (user.id == activeUser.id) RoseColors.Success else RoseColors.GlassBorder, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
                                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                 Text("${user.displayName} (${user.role.label})", color = RoseColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                                Text(if (user.voiceSignature.isNotEmpty()) "VOICE SAVED" else "NO VOICE", color = if (user.voiceSignature.isNotEmpty()) RoseColors.Success else RoseColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                                LuminousBadge(if (user.voiceSignature.isNotEmpty()) "VOICE READY" else "NO VOICE", if (user.voiceSignature.isNotEmpty()) RoseColors.Success else RoseColors.TextMuted)
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 StudioBtn(if (user.id == activeUser.id) "Active" else "Switch", RoseColors.Success) { onActiveUserChanged(user) }
@@ -283,11 +463,9 @@ fun SetupAndVisionScreen(
                                                                 val updated = user.copy(voiceSignature = vec)
                                                                 app.db.upsertUser(updated)
                                                                 if (activeUser.id == updated.id) onActiveUserChanged(updated)
-                                                                statusNote = "Enrolled voice signature for ${user.displayName}!"
+                                                                statusNote = "Enrolled voice profile for ${user.displayName}!"
                                                                 tick++
-                                                            }.onFailure { e ->
-                                                                statusNote = e.message ?: "Voice enrollment failed."
-                                                            }
+                                                            }.onFailure { e -> statusNote = e.message ?: "Voice enrollment failed." }
                                                             isRecordingVoice = false
                                                         }
                                                     }
@@ -296,33 +474,27 @@ fun SetupAndVisionScreen(
                                         }
                                     }
                                 }
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StudioBtn("Test Speaker Match", RoseColors.JarvisGold, enabled = !isRecordingVoice) {
-                                        if (!hasMicPerm) {
-                                            permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                                        } else {
-                                            isRecordingVoice = true
-                                            statusNote = "Speak for 2 seconds to identify speaker..."
-                                            scope.launch {
-                                                val res = withContext(Dispatchers.IO) { app.voiceEngine.captureVoiceSignature(2200) }
-                                                res.onSuccess { vec ->
-                                                    val match = SpeakerMatcher.identify(vec.toFloatArray(), users, threshold = 0.85f)
-                                                    if (match != null) {
-                                                        onActiveUserChanged(match.profile)
-                                                        statusNote = "Matched ${match.profile.displayName} (${(match.confidence * 100).toInt()}% confidence)!"
-                                                    } else {
-                                                        statusNote = "No enrolled speaker matched above 85% threshold."
-                                                    }
-                                                }.onFailure { e ->
-                                                    statusNote = e.message ?: "Test failed."
+                                StudioBtn("Test Speaker Match", RoseColors.JarvisGold, enabled = !isRecordingVoice) {
+                                    if (!hasMicPerm) {
+                                        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                    } else {
+                                        isRecordingVoice = true
+                                        statusNote = "Speak for 2 seconds to identify speaker..."
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) { app.voiceEngine.captureVoiceSignature(2200) }
+                                            res.onSuccess { vec ->
+                                                val match = SpeakerMatcher.identify(vec.toFloatArray(), users, threshold = 0.85f)
+                                                if (match != null) {
+                                                    onActiveUserChanged(match.profile)
+                                                    statusNote = "Matched ${match.profile.displayName} (${(match.confidence * 100).toInt()}%)!"
+                                                } else {
+                                                    statusNote = "No enrolled voice matched above 85%."
                                                 }
-                                                isRecordingVoice = false
-                                            }
+                                            }.onFailure { e -> statusNote = e.message ?: "Test failed." }
+                                            isRecordingVoice = false
                                         }
                                     }
                                 }
-
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     RoseHudInput(newGuestName, { newGuestName = it }, "Add authorized guest name", RoseColors.Success, modifier = Modifier.weight(1f))
                                     StudioBtn("Add", RoseColors.Success, enabled = newGuestName.isNotBlank()) {
@@ -331,7 +503,7 @@ fun SetupAndVisionScreen(
                                             displayName = newGuestName.trim(),
                                             role = AccessLevel.TRUSTED_GUEST,
                                             grantedCapabilities = setOf(RoseCapability.CHAT, RoseCapability.OPEN_APPS, RoseCapability.WEB_RESEARCH),
-                                            communicationStyle = "Friendly and helpful within guest permissions"
+                                            communicationStyle = "Friendly and concise within guest limits"
                                         )
                                         app.db.upsertUser(guest)
                                         newGuestName = ""
@@ -346,32 +518,24 @@ fun SetupAndVisionScreen(
 
                 SetupTab.MEMORY -> {
                     item {
-                        GlassCard(accent = RoseColors.UltronSlate, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
+                        GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("TERMUX SELF-EDIT & OFFLINE AI", color = RoseColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Text(app.termuxBridge.selfEditScript(), color = RoseColors.FridayCyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    StudioBtn("Copy Self-Edit", RoseColors.FridayCyan) {
-                                        app.systemBridge.writeClipboard("ROSE Self-Edit", app.termuxBridge.selfEditScript())
-                                        statusNote = "Copied safe git-branch script."
-                                    }
-                                    StudioBtn("Copy Ollama", RoseColors.JarvisGold) {
-                                        app.systemBridge.writeClipboard("ROSE Ollama", app.termuxBridge.ollamaSetupScript())
-                                        statusNote = "Copied Termux Ollama script."
-                                    }
+                                Text("TERMUX SAFE SELF-EDIT BRANCH", color = RoseColors.FridayCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(app.termuxBridge.selfEditScript(), color = RoseColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                StudioBtn("Copy Self-Edit Script", RoseColors.FridayCyan) {
+                                    app.systemBridge.writeClipboard("ROSE Self-Edit", app.termuxBridge.selfEditScript())
+                                    statusNote = "Copied safe git-branch script to clipboard."
                                 }
                             }
                         }
                     }
-
                     item {
                         GlassCard(accent = RoseColors.UltronCrimson, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("MEMORIES (${memories.size}) • APPS (${learnedApps.size})", color = RoseColors.UltronCrimson, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("MEMORIES (${memories.size}) • LEARNED APPS (${learnedApps.size})", color = RoseColors.UltronCrimson, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 memories.take(6).forEach { m -> Text("• ${m.content}", color = RoseColors.TextPrimary, fontSize = 11.sp) }
                                 if (memories.isEmpty()) Text("Say 'Remember ...' in Talk tab to save notes.", color = RoseColors.TextMuted, fontSize = 10.sp)
                                 Spacer(Modifier.height(6.dp))
-                                Text("Learned App Structures:", color = RoseColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                 learnedApps.take(5).forEach { a -> Text("• ${a.appLabel} (${a.visitCount}x): ${a.knownElements.take(4).joinToString()}", color = RoseColors.TextMuted, fontSize = 10.sp) }
                                 Spacer(Modifier.height(6.dp))
                                 Text("Self-Improvement Lessons (${lessons.size}):", color = RoseColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -390,9 +554,9 @@ fun SetupAndVisionScreen(
 
 @Composable
 private fun StatusLine(label: String, ok: Boolean) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = RoseColors.TextPrimary, fontSize = 12.sp)
-        Text(if (ok) "● ON" else "○ OFF", color = if (ok) RoseColors.Success else RoseColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+        LuminousBadge(if (ok) "ONLINE" else "OFF", if (ok) RoseColors.Success else RoseColors.TextMuted, pulsing = ok)
     }
 }
 
@@ -404,10 +568,10 @@ private fun StudioBtn(label: String, color: Color, enabled: Boolean = true, onCl
         fontSize = 10.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(11.dp))
             .background(if (enabled) color.copy(alpha = 0.24f) else RoseColors.Glass)
-            .border(1.dp, if (enabled) color.copy(alpha = 0.65f) else RoseColors.GlassBorder, RoundedCornerShape(12.dp))
+            .border(0.9.dp, if (enabled) color.copy(alpha = 0.7f) else RoseColors.GlassBorder, RoundedCornerShape(11.dp))
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 11.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
     )
 }

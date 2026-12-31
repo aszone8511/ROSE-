@@ -108,7 +108,7 @@ class OrchestratorTest {
         val emptyRouter = AiRouter(emptyList(), FakeTransport { _, _ -> HttpResponse(200, "{}") })
         val missingResult = emptyRouter.complete(listOf(ChatMessage("user", "Hello")))
         assertFalse(missingResult.success)
-        assertTrue(missingResult.text.contains("No free AI provider", ignoreCase = true))
+        assertTrue(missingResult.text.contains("No cloud AI provider", ignoreCase = true))
 
         val transport = FakeTransport { url, _ ->
             if (url.contains("openrouter")) {
@@ -164,12 +164,12 @@ class OrchestratorTest {
         val router = AiRouter(
             configs = listOf(
                 AiProviderConfig(
-                    id = "local-ollama",
-                    displayName = "Local Ollama",
+                    id = "openrouter-free",
+                    displayName = "OpenRouter Free",
                     type = AiProviderType.OPENAI_COMPATIBLE,
-                    baseUrl = "http://127.0.0.1:11434/v1",
-                    model = "qwen2.5:1.5b",
-                    apiKey = "",
+                    baseUrl = "https://openrouter.ai/api/v1",
+                    model = "openrouter/free",
+                    apiKey = "sk-or-test-key",
                     isFreeTier = true,
                     priority = 1
                 )

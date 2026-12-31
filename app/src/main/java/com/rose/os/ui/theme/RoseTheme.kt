@@ -8,25 +8,31 @@ import com.rose.os.core.agents.AgentRuntimeState
 import com.rose.os.core.agents.CoreAgentId
 
 object RoseColors {
-    val Void = Color(0xFF05070D)
-    val Space = Color(0xFF0A0F1C)
-    val Glass = Color(0xCC0E1628)
-    val GlassBorder = Color(0x337A90C2)
-    val TextPrimary = Color(0xFFF3F6FF)
-    val TextMuted = Color(0xFF91A0C0)
+    // True OLED cinema void & obsidian surfaces
+    val Void = Color(0xFF020408)
+    val Space = Color(0xFF060A13)
+    val Obsidian = Color(0xFF0B1120)
+    val Glass = Color(0xCC0A101E)
+    val GlassElevated = Color(0xE60D1528)
+    val GlassBorder = Color(0x28A3B8E8)
+    val TextPrimary = Color(0xFFF6F8FF)
+    val TextSecondary = Color(0xFFC6D2EC)
+    val TextMuted = Color(0xFF7D8CAE)
 
-    val RosePrimary = Color(0xFFFF4D8D)
-    val RoseSoft = Color(0xFFFFB3C6)
-    val FridayCyan = Color(0xFF00E5FF)
-    val FridaySoft = Color(0xFF7CFFFF)
-    val JarvisGold = Color(0xFFFFB300)
-    val JarvisSoft = Color(0xFFFFE082)
-    val UltronCrimson = Color(0xFFFF2E4C)
-    val UltronSlate = Color(0xFFB0BEC5)
+    // Refined jewel-luminescent core agent signatures
+    val RosePrimary = Color(0xFFFF3B7F)
+    val RoseSoft = Color(0xFFFFC2DA)
+    val FridayCyan = Color(0xFF00D9FF)
+    val FridaySoft = Color(0xFFA6F4FF)
+    val JarvisGold = Color(0xFFFFB000)
+    val JarvisSoft = Color(0xFFFFE7A3)
+    val UltronCrimson = Color(0xFFFF2442)
+    val UltronSlate = Color(0xFFCBD5E1)
 
-    val Success = Color(0xFF34D399)
-    val Warning = Color(0xFFFBBF24)
-    val Danger = Color(0xFFFF4D6D)
+    val Success = Color(0xFF10E5A5)
+    val Warning = Color(0xFFFFC233)
+    val Danger = Color(0xFFFF3B5C)
+    val NeuralViolet = Color(0xFFA78BFA)
 
     fun accentFor(core: CoreAgentId): Color = when (core) {
         CoreAgentId.ROSE -> RosePrimary
@@ -44,11 +50,11 @@ object RoseColors {
 
     fun stateColor(state: AgentRuntimeState): Color = when (state) {
         AgentRuntimeState.IDLE -> Color(0xFF475569)
-        AgentRuntimeState.THINKING -> Color(0xFFFFB300)
-        AgentRuntimeState.EXECUTING -> Color(0xFF00E5FF)
-        AgentRuntimeState.WAITING -> Color(0xFFA78BFA)
-        AgentRuntimeState.ERROR -> Color(0xFFFF2E4C)
-        AgentRuntimeState.DONE -> Color(0xFF34D399)
+        AgentRuntimeState.THINKING -> JarvisGold
+        AgentRuntimeState.EXECUTING -> FridayCyan
+        AgentRuntimeState.WAITING -> NeuralViolet
+        AgentRuntimeState.ERROR -> UltronCrimson
+        AgentRuntimeState.DONE -> Success
     }
 }
 
@@ -59,7 +65,7 @@ private val RoseDarkScheme = darkColorScheme(
     background = RoseColors.Void,
     surface = RoseColors.Space,
     onPrimary = Color.White,
-    onSecondary = Color(0xFF03131A),
+    onSecondary = Color(0xFF021319),
     onBackground = RoseColors.TextPrimary,
     onSurface = RoseColors.TextPrimary,
     error = RoseColors.UltronCrimson
