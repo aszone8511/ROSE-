@@ -1,0 +1,133 @@
+package com.rose.os.core.security
+
+import kotlin.math.sqrt
+
+enum class AccessLevel(val label: String) {
+    OWNER("Owner"),
+    TRUSTED_GUEST("Trusted Guest"),
+    LIMITED_GUEST("Limited Guest"),
+    UNAUTHORIZED("Unauthorized")
+}
+
+enum class RoseCapability(val label: String, val sensitive: Boolean = false) {
+    LOCK_INFO("View lock screen status"),
+    CHAT("Conversational AI"),
+    WEB_RESEARCH("Web & repo research"),
+    OPEN_APPS("Launch installed apps"),
+    SCREEN_CONTROL("Read & control screen", sensitive = true),
+    CAMERA_VISION("Camera analysis", sensitive = true),
+    SYSTEM_FILES("Files, clipboard & settings", sensitive = true),
+    INSTALL_EXTERNAL_TOOL("Install repos/skills/MCPs", sensitive = true),
+    SELF_EDIT_CODE("Modify ROSE source code", sensitive = true),
+    SECURITY_SETTINGS("Manage users & security", sensitive = true)
+}
+
+data class UserProfile(
+    val id: String,
+    val displayName: String,
+    val role: AccessLevel,
+    val grantedCapabilities: Set<RoseCapability> = emptySet(),
+    val voiceSignature: List<Float> = emptyList(),
+    val communicationStyle: String = "Clear, helpful, natural"
+)
+
+class PermissionPolicy {
+    fun isAllowed(user: UserProfile, capability: RoseCapability): Boolean {
+        return when (user.role) {
+            AccessLevel.OWNER -> true
+            AccessLevel.TRUSTED_GUEST -> capability in user.grantedCapabilities
+            AccessLevel.LIMITED_GUEST -> capability in user.grantedCapabilities && !capability.sensitive
+            AccessLevel.UNAUTHORIZED -> capability == RoseCapability.LOCK_INFO
+        }
+    }
+
+    fun requiresStrongAuth(capability: RoseCapability): Boolean {
+        return capability == RoseCapability.SELF_EDIT_CODE ||
+            capability == RoseCapability.INSTALL_EXTERNAL_TOOL ||
+            capability == RoseCapability.SECURITY_SETTINGS
+    }
+
+    fun stylePromptFor(user: UserProfile): String {
+        return when (user.role) {
+            AccessLevel.OWNER ->
+                "Speaking to owner ${user.displayName}. Style: ${user.communicationStyle}. Full authorized capabilities available (sensitive actions still require confirmation/biometric verification)."
+            AccessLevel.TRUSTED_GUEST ->
+                "Speaking to authorized guest ${user.displayName}. Style: ${user.communicationStyle}. Only use explicitly granted capabilities: ${user.grantedCapabilities.joinToString { it.name }}."
+            AccessLevel.LIMITED_GUEST ->
+                "Speaking to limited guest ${user.displayName}. Keep responses friendly and restricted to non-sensitive tasks only."
+            AccessLevel.UNAUTHORIZED ->
+                "Speaker is unrecognized. Restrict access to protected features and private data. Politely ask the owner to unlock."
+        }
+    }
+}
+
+data class SpeakerMatch(
+    val profile: UserProfile,
+    val confidence: Float
+)
+
+object SpeakerMatcher {
+    /**
+     * Compares an extracted acoustic feature vector against enrolled voice profiles via cosine similarity.
+     * Note: real high-security operations must combine voice matching with Android BiometricPrompt.
+     */
+    fun identify(
+        sampleVector: FloatArray,
+        profiles: List<UserProfile>,
+        threshold: Float = 0.90f
+    ): SpeakerMatch? {
+        if (sampleVector.isEmpty()) return null
+        var best: SpeakerMatch? = null
+        for (profile in profiles) {
+            if (profile.voiceSignature.size != sampleVector.size || profile.voiceSignature.isEmpty()) continue
+            val score = cosineSimilarity(sampleVector, profile.voiceSignature.toFloatArray())
+            if (score >= threshold && (best == null || score > best.confidence)) {
+                best = SpeakerMatch(profile = profile, confidence = score)
+            }
+        }
+        return best
+    }
+
+    fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
+        if (a.size != b.size || a.isEmpty()) return 0f
+        var dot = 0.0
+        var normA = 0.0
+        var normB = 0.0
+        for (i in a.indices) {
+            dot += a[i] * b[i]
+            normA += a[i] * a[i]
+            normB += b[i] * b[i]
+        }
+        val denom = sqrt(normA) * sqrt(normB)
+        return if (denom == 0.0) 0f else (dot / denom).toFloat()
+    }
+}
+
+data class ResponseDecision(
+    val shouldRespond: Boolean,
+    val reason: String,
+    val addressedAgent: String? = null
+)
+
+class SelectiveResponseGate(
+    private val wakeWord: String = "rose"
+) {
+    private val agentNames = listOf(wakeWord.lowercase(), "jarvis", "friday", "ultron")
+
+    fun shouldRespond(transcript: String, ambientActive: Boolean): ResponseDecision {
+        val clean = transcript.trim().lowercase()
+        if (clean.isBlank()) {
+            return ResponseDecision(false, "Empty audio transcript")
+        }
+        val addressed = agentNames.firstOrNull { name ->
+            Regex("\\b${Regex.escape(name)}\\b").containsMatchIn(clean)
+        }
+        if (addressed != null) {
+            return ResponseDecision(true, "Directly addressed $addressed", addressedAgent = addressed)
+        }
+        if (ambientActive) {
+            return ResponseDecision(true, "Active conversation window", addressedAgent = wakeWord.lowercase())
+        }
+        return ResponseDecision(false, "Background speech not addressed to ROSE")
+    }
+}

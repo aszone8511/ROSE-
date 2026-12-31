@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">ROSE OS</string>
+    <string name="home_launcher_label">ROSE Home Launcher</string>
+    <string name="accessibility_service_label">ROSE Screen &amp; Action Engine</string>
+    <string name="accessibility_service_description">Lets ROSE read visible screen elements, learn app layouts, and tap/scroll/type when you ask her to automate tasks.</string>
+    <string name="notification_listener_label">ROSE Notification Awareness</string>
+    <string name="voice_channel_name">ROSE Voice Listener</string>
+    <string name="security_channel_name">ROSE Security Alerts</string>
+</resources>
