@@ -387,7 +387,14 @@ fun SetupAndVisionScreen(
                                 StatusLine("Termux:API Installed", app.termuxBridge.isTermuxApiInstalled())
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StudioBtn("Grant Mic/Cam", RoseColors.RosePrimary) {
-                                        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS))
+                                        val perms = buildList {
+                                            add(Manifest.permission.RECORD_AUDIO)
+                                            add(Manifest.permission.CAMERA)
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                                add(Manifest.permission.POST_NOTIFICATIONS)
+                                            }
+                                        }.toTypedArray()
+                                        permLauncher.launch(perms)
                                     }
                                     StudioBtn("Accessibility", RoseColors.FridayCyan) { app.systemBridge.openAccessibilitySettings() }
                                 }

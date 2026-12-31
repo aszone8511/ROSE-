@@ -102,11 +102,7 @@ class MainActivity : ComponentActivity() {
                     onStartVoiceService = {
                         val intent = Intent(this, RoseVoiceService::class.java)
                         runCatching {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                ContextCompat.startForegroundService(this, intent)
-                            } else {
-                                startService(intent)
-                            }
+                            ContextCompat.startForegroundService(this, intent)
                         }
                     }
                 )
