@@ -374,15 +374,34 @@ class AgenticToolLoop(
         }
     }
 
-    private fun extractJsonObject(text: String): String? {
+    internal fun extractJsonObject(text: String): String? {
         val fenceRegex = Regex("```(?:json)?\\s*(\\{[\\s\\S]*?\\})\\s*```", RegexOption.IGNORE_CASE)
         fenceRegex.find(text)?.groupValues?.getOrNull(1)?.let { return it }
         if (text.startsWith("{") && text.endsWith("}")) return text
-        val actionMatch = Regex("\\{\\s*\"action\"\\s*:").find(text)
-        if (actionMatch != null) {
-            val first = actionMatch.range.first
-            val last = text.lastIndexOf('}')
-            if (last > first) return text.substring(first, last + 1)
+        val actionMatch = Regex("\\{\\s*\"action\"\\s*:").find(text) ?: return null
+        val start = actionMatch.range.first
+        var depth = 0
+        var inString = false
+        var escape = false
+        for (i in start until text.length) {
+            val ch = text[i]
+            if (escape) {
+                escape = false
+                continue
+            }
+            if (inString) {
+                if (ch == '\\') escape = true
+                else if (ch == '"') inString = false
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return text.substring(start, i + 1)
+                }
+            }
         }
         return null
     }

@@ -2,21 +2,29 @@ package com.rose.os
 
 import android.app.Application
 import com.rose.os.core.agents.AgentEventBus
+import com.rose.os.core.agents.AgentMessageBus
 import com.rose.os.core.agents.CoreAgentId
 import com.rose.os.core.agents.RoseEcosystemRegistry
+import com.rose.os.core.ai.AgentModelConfig
 import com.rose.os.core.ai.AiProviderConfig
 import com.rose.os.core.ai.AiRouter
 import com.rose.os.core.ai.AiSanitizer
 import com.rose.os.core.ai.FreeProviderPresets
+import com.rose.os.core.ai.ModelRegistry
+import com.rose.os.core.ai.ProviderAccount
 import com.rose.os.core.ai.SelfImprovementEngine
 import com.rose.os.core.ai.UrlConnectionTransport
+import com.rose.os.core.ai.VaultKeyRef
+import com.rose.os.core.communication.RoseResponseComposer
 import com.rose.os.core.extensions.CapabilityMarketplaceStore
 import com.rose.os.core.extensions.ExtensionKind
 import com.rose.os.core.extensions.ExtensionStatus
 import com.rose.os.core.extensions.GitHubRepoClient
 import com.rose.os.core.extensions.McpJsonRpcClient
 import com.rose.os.core.orchestrator.ContextMemoryProvider
+import com.rose.os.core.orchestrator.IndependentEvidenceVerifier
 import com.rose.os.core.orchestrator.RoseOrchestrator
+import com.rose.os.core.orchestrator.VerificationEvidence
 import com.rose.os.core.proactive.ProactiveBriefEngine
 import com.rose.os.core.proactive.ProactiveContext
 import com.rose.os.core.proactive.ProactiveSuggestion
@@ -47,11 +55,15 @@ class RoseApplication : Application() {
 
     lateinit var eventBus: AgentEventBus
         private set
+    lateinit var messageBus: AgentMessageBus
+        private set
     lateinit var registry: RoseEcosystemRegistry
         private set
     lateinit var db: RoseDatabaseHelper
         private set
     lateinit var vault: SecureKeyVault
+        private set
+    lateinit var modelRegistry: ModelRegistry
         private set
     lateinit var marketplace: CapabilityMarketplaceStore
         private set
@@ -96,6 +108,9 @@ class RoseApplication : Application() {
     var onWakeReplyListener: ((CoreAgentId, String) -> Unit)? = null
 
     @Volatile
+    var onBackgroundProgressListener: ((String) -> Unit)? = null
+
+    @Volatile
     var onBackgroundStopCommand: (() -> Unit)? = null
 
     @Volatile
@@ -104,6 +119,7 @@ class RoseApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         eventBus = AgentEventBus()
+        messageBus = AgentMessageBus(legacyEventBus = eventBus)
         registry = RoseEcosystemRegistry(eventBus)
         db = RoseDatabaseHelper(this)
         vault = SecureKeyVault(this)
@@ -121,9 +137,21 @@ class RoseApplication : Application() {
         termuxBridge = TermuxBridge(this)
         systemBridge = SystemControlBridge(this)
         workspaceStore = WorkspaceFileStore(this)
-        voiceEngine = VoiceEngine(this)
+        voiceEngine = VoiceEngine(this).apply {
+            speakRepliesEnabled = vault.getString("speak_replies", "true") != "false"
+        }
         githubClient = GitHubRepoClient(transport)
         mcpClient = McpJsonRpcClient(transport)
+
+        modelRegistry = ModelRegistry(
+            transport = transport,
+            secretResolver = { ref -> vault.getSecret(ref.alias) },
+            onRoutingEvent = { ev ->
+                appScope.launch(Dispatchers.IO) {
+                    runCatching { db.recordModelRoutingLog(ev) }
+                }
+            }
+        )
 
         if (db.listUsers().isEmpty()) {
             db.upsertUser(
@@ -131,13 +159,25 @@ class RoseApplication : Application() {
                     id = "owner-raza",
                     displayName = "Raza",
                     role = AccessLevel.OWNER,
-                    communicationStyle = "Sharp, cinematic, poised partner inspired by JARVIS & FRIDAY"
+                    communicationStyle = "Sharp, concise, poised partner inspired by JARVIS & FRIDAY"
                 )
             )
         }
 
         _preferredProviderId.value = vault.getString("preferred_provider_id", "")
+        modelRegistry.globalDefaultAccountId = _preferredProviderId.value.takeIf { it.isNotBlank() }
         refreshProviderCache()
+        loadPersistedModelRoutingState()
+
+        // Privacy-safe Accessibility defaults: passive learning strictly OFF until user opts in
+        RoseAccessibilityService.passiveLearningEnabled =
+            vault.getString("accessibility_passive_learning", "false") == "true"
+        RoseAccessibilityService.customBlockedPackages =
+            vault.getString("accessibility_blocked_packages", "")
+                .split("\n", ",")
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
 
         RoseAccessibilityService.onAppStructureLearned = { pkg, labels ->
             appScope.launch(Dispatchers.IO) {
@@ -147,6 +187,85 @@ class RoseApplication : Application() {
                 }
             }
         }
+
+        com.rose.os.platform.background.RoseMaintenanceJobService.schedule(this)
+    }
+
+    private fun loadPersistedModelRoutingState() {
+        val savedConfigs = runCatching { db.listAgentModelConfigs() }.getOrDefault(emptyList())
+        if (savedConfigs.isNotEmpty()) {
+            modelRegistry.replaceAgentConfigs(savedConfigs)
+        }
+        val savedLogs = runCatching { db.listModelRoutingLogs(100) }.getOrDefault(emptyList())
+        if (savedLogs.isNotEmpty()) {
+            modelRegistry.replaceRoutingLogs(savedLogs)
+        }
+    }
+
+    private fun syncProviderAccountsToRegistry(configs: List<AiProviderConfig>) {
+        val existingById = runCatching { db.listProviderAccounts() }.getOrDefault(emptyList())
+            .associateBy { it.accountId }
+        val accounts = configs.map { cfg ->
+            val discovered = loadDiscoveredModels(cfg.id)
+                .ifEmpty { existingById[cfg.id]?.discoveredModels.orEmpty() }
+                .ifEmpty { listOf(cfg.model).filter { it.isNotBlank() } }
+            ProviderAccount(
+                accountId = cfg.id,
+                displayName = cfg.displayName,
+                type = cfg.type,
+                baseUrl = cfg.baseUrl,
+                apiKeyRef = VaultKeyRef("api_key_${cfg.id}"),
+                enabled = cfg.enabled,
+                isFreeTier = cfg.isFreeTier,
+                discoveredModels = discovered,
+                lastHealthStatus = if (cfg.apiKey.isNotBlank()) {
+                    existingById[cfg.id]?.lastHealthStatus?.takeUnless { it == "UNTESTED" } ?: "KEY_SAVED"
+                } else "NO_KEY",
+                lastCheckedMs = existingById[cfg.id]?.lastCheckedMs ?: 0L
+            )
+        }
+        modelRegistry.replaceAccounts(accounts)
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                accounts.forEach { db.upsertProviderAccount(it) }
+            }
+        }
+    }
+
+    fun defaultModelByAccountMap(): Map<String, String> =
+        _cachedProviders.value.associate { it.id to it.model }
+
+    fun saveAgentModelConfig(config: AgentModelConfig) {
+        modelRegistry.setAgentConfig(config)
+        sharedOrchestrator = null
+        appScope.launch(Dispatchers.IO) {
+            runCatching { db.upsertAgentModelConfig(config) }
+        }
+    }
+
+    fun resetAgentModelConfig(agentId: String) {
+        modelRegistry.resetAgentConfig(agentId)
+        sharedOrchestrator = null
+        appScope.launch(Dispatchers.IO) {
+            runCatching { db.deleteAgentModelConfig(agentId) }
+        }
+    }
+
+    fun setAccessibilityPassiveLearning(enabled: Boolean) {
+        vault.putString("accessibility_passive_learning", if (enabled) "true" else "false")
+        RoseAccessibilityService.passiveLearningEnabled = enabled
+    }
+
+    fun setAccessibilityBlockedPackages(packages: Set<String>) {
+        val clean = packages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        vault.putString("accessibility_blocked_packages", clean.joinToString("\n"))
+        RoseAccessibilityService.customBlockedPackages = clean
+    }
+
+    fun setSpeakRepliesEnabled(enabled: Boolean) {
+        vault.putString("speak_replies", if (enabled) "true" else "false")
+        voiceEngine.speakRepliesEnabled = enabled
+        if (!enabled) voiceEngine.stopSpeaking()
     }
 
     fun restrictedGuestProfile() = UserProfile(
@@ -157,6 +276,11 @@ class RoseApplication : Application() {
         communicationStyle = "Polite, concise, restricted to non-sensitive chat only"
     )
 
+    fun activeOwnerProfile(): UserProfile =
+        runCatching { db.ownerProfile() }.getOrNull()
+            ?: runCatching { db.listUsers().firstOrNull() }.getOrNull()
+            ?: UserProfile("owner-raza", "Raza", AccessLevel.OWNER)
+
     fun enterGuestLockSession() {
         _isGuestLocked.value = true
         appScope.launch(Dispatchers.IO) {
@@ -166,6 +290,9 @@ class RoseApplication : Application() {
 
     fun unlockOwnerSession() {
         _isGuestLocked.value = false
+        appScope.launch(Dispatchers.IO) {
+            runCatching { db.deleteGuestChatMessages() }
+        }
     }
 
     fun requestPreview(path: String) {
@@ -187,33 +314,48 @@ class RoseApplication : Application() {
             uiListener(core, command)
             return
         }
-        // Fallback when UI Activity is not in foreground: run directly in appScope, save to DB, speak & notify!
-        val user = if (_isGuestLocked.value) {
-            restrictedGuestProfile()
-        } else {
-            runCatching { db.listUsers().firstOrNull() }.getOrNull()
-                ?: UserProfile("owner-raza", "Raza", AccessLevel.OWNER)
-        }
+        val isGuest = _isGuestLocked.value
+        val user = if (isGuest) restrictedGuestProfile() else activeOwnerProfile()
         appScope.launch(Dispatchers.IO) {
-            db.saveChatMessage(true, core.name, user.displayName.uppercase(), command, "WAKE", emptyList())
-            val res = orchestrator().handleMessage(command, user, preferredCore = core)
+            db.saveChatMessage(
+                fromUser = true,
+                agentName = "ROSE",
+                title = user.displayName.uppercase(),
+                body = command,
+                badge = "VOICE",
+                planSteps = emptyList(),
+                isGuest = isGuest,
+                sessionOwnerId = user.id
+            )
+            val res = orchestrator().handleMessage(
+                prompt = command,
+                speaker = user,
+                preferredCore = core,
+                onProgress = { step ->
+                    onBackgroundProgressListener?.invoke(step.label)
+                }
+            )
             if (res.savedFiles.isNotEmpty()) {
                 notifyWorkspaceChanged()
             }
-            val title = "${res.routedTo.name} · ${res.department.shortName.uppercase()}"
-            val badge = if (res.ultronAudit.approved) "ULTRON OK" else "CHECK"
+            val cleanReply = RoseResponseComposer.composeUserReply(res.replyText)
+            val badge = if (res.fallbackUsed) "FALLBACK" else if (res.ultronAudit.approved) "VERIFIED" else "CHECK"
             db.saveChatMessage(
                 fromUser = false,
-                agentName = res.routedTo.name,
-                title = title,
-                body = res.replyText,
+                agentName = "ROSE",
+                title = "ROSE",
+                body = cleanReply,
                 badge = badge,
                 planSteps = res.planSteps,
                 savedFiles = res.savedFiles,
-                previewHtmlPath = res.previewHtmlPath
+                previewHtmlPath = res.previewHtmlPath,
+                isGuest = isGuest,
+                sessionOwnerId = user.id
             )
-            voiceEngine.speak(res.replyText)
-            onWakeReplyListener?.invoke(res.routedTo, res.replyText)
+            if (vault.getString("speak_replies", "true") != "false") {
+                voiceEngine.speak(cleanReply)
+            }
+            onWakeReplyListener?.invoke(CoreAgentId.ROSE, cleanReply)
         }
     }
 
@@ -234,6 +376,7 @@ class RoseApplication : Application() {
 
     fun setPreferredProvider(providerId: String) {
         _preferredProviderId.value = providerId
+        modelRegistry.globalDefaultAccountId = providerId.takeIf { it.isNotBlank() }
         vault.putString("preferred_provider_id", providerId)
         sharedOrchestrator = null
     }
@@ -250,6 +393,7 @@ class RoseApplication : Application() {
 
     fun saveDiscoveredModels(providerId: String, models: List<String>) {
         vault.putString("models_cache_$providerId", models.joinToString("\n"))
+        refreshProviderCache()
     }
 
     fun loadDiscoveredModels(providerId: String): List<String> =
@@ -270,6 +414,7 @@ class RoseApplication : Application() {
             preset.copy(apiKey = savedKey, model = effectiveModel, baseUrl = savedBaseUrl)
         }
         _cachedProviders.value = loaded
+        syncProviderAccountsToRegistry(loaded)
         sharedOrchestrator = null
     }
 
@@ -296,6 +441,42 @@ class RoseApplication : Application() {
         preferredProviderId = _preferredProviderId.value.takeIf { it.isNotBlank() }
     )
 
+    private fun buildEvidenceVerifier(): IndependentEvidenceVerifier = object : IndependentEvidenceVerifier {
+        override fun verifyFileExists(relativePath: String): VerificationEvidence? =
+            if (workspaceStore.exists(relativePath)) {
+                VerificationEvidence("disk_verified_exists", relativePath)
+            } else null
+
+        override fun verifyFileMoved(sourcePath: String, destPath: String): List<VerificationEvidence> {
+            val out = mutableListOf<VerificationEvidence>()
+            if (workspaceStore.exists(destPath)) out.add(VerificationEvidence("disk_dest_exists", destPath))
+            if (!workspaceStore.exists(sourcePath)) out.add(VerificationEvidence("disk_source_removed", sourcePath))
+            return out
+        }
+
+        override fun verifyAppForeground(expectedQuery: String): VerificationEvidence? {
+            val fg = RoseAccessibilityService.instance?.foregroundPackage().orEmpty()
+            return if (fg.isNotBlank() && fg.contains(expectedQuery.trim().lowercase().replace(" ", ""), true)) {
+                VerificationEvidence("foreground_verified", fg)
+            } else if (fg.isNotBlank()) {
+                VerificationEvidence("foreground_pkg", fg)
+            } else null
+        }
+
+        override fun verifySettingValue(settingName: String, expectedValue: String): VerificationEvidence? {
+            return when {
+                settingName.contains("bright", true) -> {
+                    val actual = systemBridge.getBrightnessPercent()
+                    if (actual >= 0) VerificationEvidence("brightness_readback", "$actual%") else null
+                }
+                else -> {
+                    val actual = systemBridge.getVolumePercent(settingName)
+                    if (actual >= 0) VerificationEvidence("volume_readback", "$actual%") else null
+                }
+            }
+        }
+    }
+
     fun orchestrator(): RoseOrchestrator {
         sharedOrchestrator?.let { return it }
         val router = aiRouter()
@@ -310,7 +491,17 @@ class RoseApplication : Application() {
             onPersistMarketplace = { persistMarketplace() },
             onOpenPreview = { requestPreview(it) },
             configuredAiCount = { readyProviderCount() },
-            ownerName = { runCatching { db.listUsers().firstOrNull()?.displayName }.getOrNull() ?: "Raza" }
+            ownerName = { activeOwnerProfile().displayName },
+            mcpClient = mcpClient,
+            transport = transport,
+            visionAnalyzer = { prompt, b64 ->
+                val res = modelRegistry.analyzeImageForVisionAgent(
+                    prompt = prompt,
+                    base64Jpeg = b64,
+                    defaultModelByAccount = defaultModelByAccountMap()
+                )
+                if (res.success) Result.success(res.text) else Result.failure(IllegalStateException(res.text))
+            }
         )
         val contextProvider = object : ContextMemoryProvider {
             override fun topMemories(limit: Int): List<String> =
@@ -335,7 +526,11 @@ class RoseApplication : Application() {
             aiRouter = router,
             toolExecutor = executor,
             selfImprovement = selfImprovement,
-            contextMemoryProvider = contextProvider
+            contextMemoryProvider = contextProvider,
+            modelRegistry = modelRegistry,
+            messageBus = messageBus,
+            evidenceVerifier = buildEvidenceVerifier(),
+            defaultModelsProvider = { defaultModelByAccountMap() }
         ).also { sharedOrchestrator = it }
     }
 

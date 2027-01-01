@@ -97,10 +97,13 @@ data class UiChatEntry(
     val text: String,
     val badge: String? = null,
     val planSteps: List<String> = emptyList(),
+    val traceMessages: List<com.rose.os.core.agents.AgentMessage> = emptyList(),
     val animateTyping: Boolean = false,
     val savedFiles: List<String> = emptyList(),
     val previewHtmlPath: String? = null,
-    val pendingConfirmPrompt: String? = null
+    val pendingConfirmPrompt: String? = null,
+    val usedModelLabel: String? = null,
+    val fallbackUsed: Boolean = false
 )
 
 @Composable
@@ -140,8 +143,8 @@ fun CoreAgentWorkspaceScreen(
     var copiedId by remember { mutableStateOf<Long?>(null) }
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
-    val profile = registry.coreAgent(selectedCore)
-    val accent = RoseColors.accentFor(selectedCore)
+    val accent = RoseColors.FridayCyan
+    val profile = registry.coreAgent(CoreAgentId.ROSE)
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(activeTask?.runId) {
@@ -162,12 +165,13 @@ fun CoreAgentWorkspaceScreen(
         if (target > 0) listState.animateScrollToItem((target - 1).coerceAtLeast(0))
     }
 
-    val quickChips = when (selectedCore) {
-        CoreAgentId.ROSE -> listOf("help", "list files", "show preview", "proactive brief")
-        CoreAgentId.FRIDAY -> listOf("Open Settings", "Read screen", "calculate 25 * 48", "read clipboard")
-        CoreAgentId.JARVIS -> listOf("Build a dark sci-fi landing page", "Find github android ai agent")
-        CoreAgentId.ULTRON -> listOf("ULTRON, audit all installed integrations", "learned apps")
-    }
+    val quickChips = listOf(
+        "Read screen",
+        "Build a dark sci-fi landing page",
+        "Find free AI tools and compare them",
+        "List files",
+        "Proactive brief"
+    )
 
     Column(
         modifier = Modifier
@@ -176,24 +180,28 @@ fun CoreAgentWorkspaceScreen(
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .padding(bottom = 84.dp)
     ) {
-        // Core Agent selector + Workspace actions
+        // Unified Single-Personality ROSE Top Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LazyRow(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(CoreAgentId.entries) { core ->
-                    val cColor = RoseColors.accentFor(core)
-                    RoseChip(
-                        label = core.name,
-                        selected = core == selectedCore,
-                        accent = cColor,
-                        onClick = { onSelectCore(core) }
-                    )
-                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    "ROSE",
+                    color = accent,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                )
+                LuminousBadge(
+                    text = if (isBusy) "ACTIVE" else "READY",
+                    color = if (isBusy) RoseColors.NeuralViolet else RoseColors.Success,
+                    pulsing = isBusy
+                )
             }
-            Spacer(Modifier.width(4.dp))
             Box {
                 IconButton(onClick = { showFilesSheet = true }, modifier = Modifier.size(34.dp)) {
                     Icon(
@@ -227,32 +235,27 @@ fun CoreAgentWorkspaceScreen(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
-        // Active Agent Reactor Card
+        // Unified ROSE Core Status Card
         GlassCard(accent = accent, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AnimatedCoreOrb(
-                        coreAgent = selectedCore,
+                        coreAgent = CoreAgentId.ROSE,
                         state = if (isBusy || isListening) AgentRuntimeState.EXECUTING else AgentRuntimeState.IDLE,
-                        modifier = Modifier.size(54.dp)
+                        modifier = Modifier.size(48.dp)
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            profile.name,
-                            color = accent,
-                            style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 2.sp)
-                        )
-                        Text(
-                            if (wakeServiceRunning) wakeStatusText else profile.roleTitle,
+                            if (wakeServiceRunning) wakeStatusText else "Personal AI Operating Environment",
                             color = if (wakeServiceRunning) RoseColors.Success else RoseColors.TextPrimary,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "${activeUser.displayName} · ${activeUser.role.label}",
+                            "${activeUser.displayName} · ${activeUser.role.label} · Specialist routing internal",
                             color = RoseColors.TextMuted,
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -305,11 +308,7 @@ fun CoreAgentWorkspaceScreen(
                     label = prompt,
                     selected = false,
                     accent = accent,
-                    icon = when (selectedCore) {
-                        CoreAgentId.ULTRON -> Icons.Rounded.Security
-                        CoreAgentId.FRIDAY -> Icons.Rounded.Bolt
-                        else -> Icons.Rounded.AutoAwesome
-                    },
+                    icon = Icons.Rounded.AutoAwesome,
                     onClick = { onSendPrompt(prompt) }
                 )
             }
@@ -330,7 +329,7 @@ fun CoreAgentWorkspaceScreen(
                         RoseEmptyState(
                             icon = Icons.Rounded.AutoAwesome,
                             title = "${profile.name} is standing by",
-                            subtitle = "Give a command, ask to build an interactive HTML page, inspect your screen, or run a verified audit.",
+                            subtitle = "Ask anything, request a multi-step research & document task, build an interactive HTML page, or inspect your screen.",
                             accent = accent,
                             actionLabel = quickChips.first(),
                             onAction = { onSendPrompt(quickChips.first()) }
@@ -342,8 +341,9 @@ fun CoreAgentWorkspaceScreen(
             items(chatEntries, key = { it.id }) { entry ->
                 val bubbleAccent = if (entry.fromUser) {
                     if (entry.badge == "STEER") RoseColors.JarvisGold else Color(0xFF64748B)
-                } else RoseColors.accentFor(entry.agentId)
+                } else RoseColors.FridayCyan
                 var traceExpanded by remember(entry.id) { mutableStateOf(false) }
+                val hasTrace = entry.planSteps.isNotEmpty() || entry.traceMessages.isNotEmpty()
                 val isAiFailure = !entry.fromUser && (
                     entry.text.contains("No cloud AI provider", true) ||
                         entry.text.contains("Could not connect to any", true)
@@ -377,12 +377,12 @@ fun CoreAgentWorkspaceScreen(
                                         LuminousBadge(
                                             text = entry.badge,
                                             color = when {
-                                                entry.badge.contains("OK") || entry.badge == "EXIT 0" -> RoseColors.Success
-                                                entry.badge == "STEER" -> RoseColors.JarvisGold
+                                                entry.badge.contains("OK") || entry.badge == "VERIFIED" || entry.badge == "EXIT 0" -> RoseColors.Success
+                                                entry.badge == "STEER" || entry.badge == "FALLBACK" -> RoseColors.JarvisGold
                                                 entry.badge == "LOCKED" || entry.badge == "BLOCKED" -> RoseColors.UltronCrimson
                                                 else -> RoseColors.Warning
                                             },
-                                            modifier = if (entry.planSteps.isNotEmpty()) Modifier.clickable { traceExpanded = !traceExpanded } else Modifier
+                                            modifier = if (hasTrace) Modifier.clickable { traceExpanded = !traceExpanded } else Modifier
                                         )
                                     }
                                     Icon(
@@ -471,7 +471,21 @@ fun CoreAgentWorkspaceScreen(
                                 )
                             }
 
-                            AnimatedVisibility(visible = traceExpanded && entry.planSteps.isNotEmpty()) {
+                            if (!entry.fromUser && hasTrace) {
+                                Text(
+                                    text = buildString {
+                                        append(if (traceExpanded) "▾ " else "▸ ")
+                                        append("Behind the scenes (${entry.planSteps.size + entry.traceMessages.size} events)")
+                                        if (!entry.usedModelLabel.isNullOrBlank()) append(" · ${entry.usedModelLabel.substringAfterLast('/')}")
+                                        if (entry.fallbackUsed) append(" · fallback")
+                                    },
+                                    color = RoseColors.TextMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.clickable { traceExpanded = !traceExpanded }
+                                )
+                            }
+
+                            AnimatedVisibility(visible = traceExpanded && hasTrace) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -481,9 +495,12 @@ fun CoreAgentWorkspaceScreen(
                                         .padding(9.dp),
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Text("EXECUTION TRACE", color = RoseColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+                                    Text("INTERNAL ORCHESTRATION TRACE", color = RoseColors.TextMuted, style = MaterialTheme.typography.labelSmall)
                                     entry.planSteps.forEach { step ->
-                                        Text("› $step", color = RoseColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                                        Text("› $step", color = RoseColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                    }
+                                    entry.traceMessages.forEach { m ->
+                                        Text("  [${m.sender}→${m.recipient}] ${m.summary.take(100)}", color = RoseColors.FridayCyan.copy(alpha = 0.85f), fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
                                     }
                                 }
                             }

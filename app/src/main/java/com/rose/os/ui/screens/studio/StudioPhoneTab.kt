@@ -35,6 +35,10 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -169,6 +173,83 @@ fun LazyListScope.studioPhoneTabContent(
                         onUpdateDiag("termux", "Opened ULTRON gate in Talk to run echo ping.")
                     }
                 }
+            }
+        }
+    }
+
+    item(key = "privacy-and-overlay-controls") {
+        var passiveLearn by androidx.compose.runtime.remember {
+            androidx.compose.runtime.mutableStateOf(app.vault.getString("accessibility_passive_learning", "false") == "true")
+        }
+        var orbEnabled by androidx.compose.runtime.remember {
+            androidx.compose.runtime.mutableStateOf(app.vault.getString("overlay_orb_enabled", "true") != "false")
+        }
+        var blocklistText by androidx.compose.runtime.remember {
+            androidx.compose.runtime.mutableStateOf(app.vault.getString("accessibility_blocked_packages", ""))
+        }
+        GlassCard(accent = RoseColors.NeuralViolet, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("CROSS-APP ORB & PRIVACY GUARD", color = RoseColors.NeuralViolet, style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Floating assistant orb", color = RoseColors.TextPrimary, style = MaterialTheme.typography.bodySmall)
+                        Text("Access ROSE over Chrome, WhatsApp & YouTube", color = RoseColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = orbEnabled,
+                        onCheckedChange = { enabled ->
+                            orbEnabled = enabled
+                            app.vault.putString("overlay_orb_enabled", if (enabled) "true" else "false")
+                            if (enabled && canDrawOverlays) {
+                                com.rose.os.platform.voice.RoseVoiceService.showOverlayOrb()
+                            } else {
+                                com.rose.os.platform.voice.RoseVoiceService.hideOverlayOrb()
+                            }
+                            onStatusNote(if (enabled) "Floating orb enabled." else "Floating orb hidden.")
+                        },
+                        colors = androidx.compose.material3.SwitchDefaults.colors(checkedThumbColor = RoseColors.FridayCyan)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Passive app-structure learning", color = RoseColors.TextPrimary, style = MaterialTheme.typography.bodySmall)
+                        Text("Default OFF · Banking, UPI & password fields always blocked", color = RoseColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = passiveLearn,
+                        onCheckedChange = { enabled ->
+                            passiveLearn = enabled
+                            app.setAccessibilityPassiveLearning(enabled)
+                            onStatusNote(if (enabled) "Opt-in app-structure learning ON." else "Passive screen scraping OFF.")
+                        },
+                        colors = androidx.compose.material3.SwitchDefaults.colors(checkedThumbColor = RoseColors.Success)
+                    )
+                }
+                RoseHudInput(
+                    value = blocklistText,
+                    onValueChange = { blocklistText = it },
+                    placeholder = "Extra blocked packages (comma-separated)",
+                    accent = RoseColors.NeuralViolet,
+                    showClear = true
+                )
+                RoseActionButton(
+                    label = "Save Blocklist",
+                    accent = RoseColors.NeuralViolet,
+                    compact = true,
+                    onClick = {
+                        val set = blocklistText.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                        app.setAccessibilityBlockedPackages(set)
+                        onStatusNote("Saved ${set.size} custom blocked package(s).")
+                    }
+                )
             }
         }
     }

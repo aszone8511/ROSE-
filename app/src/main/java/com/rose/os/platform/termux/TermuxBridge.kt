@@ -13,7 +13,8 @@ data class TermuxResult(
     val stdout: String,
     val stderr: String,
     val exitCode: Int,
-    val receivedAtMs: Long = System.currentTimeMillis()
+    val receivedAtMs: Long = System.currentTimeMillis(),
+    val requestId: String = ""
 )
 
 class TermuxResultReceiver : BroadcastReceiver() {
@@ -22,13 +23,28 @@ class TermuxResultReceiver : BroadcastReceiver() {
         val stdout = bundle.getString("stdout").orEmpty()
         val stderr = bundle.getString("stderr").orEmpty()
         val exitCode = bundle.getInt("exitCode", -1)
-        _lastResult.value = TermuxResult(stdout = stdout, stderr = stderr, exitCode = exitCode)
+        val reqId = intent.getStringExtra(EXTRA_REQUEST_ID).orEmpty()
+        val result = TermuxResult(stdout = stdout, stderr = stderr, exitCode = exitCode, requestId = reqId)
+        _lastResult.value = result
+        if (reqId.isNotBlank()) {
+            synchronized(correlatedResults) {
+                correlatedResults[reqId] = result
+                while (correlatedResults.size > 32) {
+                    correlatedResults.remove(correlatedResults.keys.first())
+                }
+            }
+        }
     }
 
     companion object {
         const val ACTION_TERMUX_RESULT = "com.rose.os.TERMUX_RESULT"
+        const val EXTRA_REQUEST_ID = "com.rose.os.TERMUX_REQUEST_ID"
         private val _lastResult = MutableStateFlow<TermuxResult?>(null)
         val lastResult: StateFlow<TermuxResult?> = _lastResult.asStateFlow()
+        private val correlatedResults = linkedMapOf<String, TermuxResult>()
+
+        fun resultFor(requestId: String): TermuxResult? =
+            synchronized(correlatedResults) { correlatedResults[requestId] }
     }
 }
 
@@ -49,12 +65,14 @@ class TermuxBridge(private val context: Context) {
             return Result.failure(IllegalStateException("Termux is not installed. Install Termux from F-Droid or GitHub Releases."))
         }
         return try {
+            val requestId = "tx-${System.currentTimeMillis()}"
             val resultIntent = Intent(context, TermuxResultReceiver::class.java).apply {
                 action = TermuxResultReceiver.ACTION_TERMUX_RESULT
+                putExtra(TermuxResultReceiver.EXTRA_REQUEST_ID, requestId)
             }
             val pendingIntent = PendingIntent.getBroadcast(
                 context,
-                1001,
+                (requestId.hashCode() and 0x7FFFFFFF),
                 resultIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -66,7 +84,7 @@ class TermuxBridge(private val context: Context) {
                 putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
             }
             context.startService(intent)
-            Result.success("Command dispatched to Termux. Awaiting TermuxResultReceiver callback.")
+            Result.success("Command dispatched to Termux (id: $requestId). Awaiting TermuxResultReceiver callback.")
         } catch (e: Exception) {
             Result.failure(
                 IllegalStateException(

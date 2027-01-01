@@ -114,6 +114,7 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         )
         createV2Tables(db)
         createV3TablesAndColumns(db)
+        createV4ColumnsAndIndexes(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -122,6 +123,9 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         }
         if (oldVersion < 3) {
             createV3TablesAndColumns(db)
+        }
+        if (oldVersion < 4) {
+            createV4ColumnsAndIndexes(db)
         }
     }
 
@@ -159,7 +163,9 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
                 plan_steps TEXT NOT NULL,
                 timestamp INTEGER NOT NULL,
                 saved_files TEXT NOT NULL DEFAULT '',
-                preview_path TEXT
+                preview_path TEXT,
+                is_guest INTEGER NOT NULL DEFAULT 0,
+                session_owner_id TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -188,10 +194,86 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         )
     }
 
+    private fun createV4ColumnsAndIndexes(db: SQLiteDatabase) {
+        val cols = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(chat_messages)", null).use { c ->
+            while (c.moveToNext()) cols.add(c.getString(1))
+        }
+        if ("is_guest" !in cols) {
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0")
+        }
+        if ("session_owner_id" !in cols) {
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN session_owner_id TEXT NOT NULL DEFAULT ''")
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_security_events_ts ON security_events(timestamp DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_guest_id ON chat_messages(is_guest, id DESC)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS provider_accounts (
+                account_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                api_key_ref TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                is_free INTEGER NOT NULL,
+                discovered_models TEXT NOT NULL,
+                last_health TEXT NOT NULL,
+                last_checked INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS agent_model_configs (
+                agent_id TEXT PRIMARY KEY,
+                primary_account_id TEXT,
+                primary_model_id TEXT,
+                fallbacks_json TEXT NOT NULL,
+                system_instructions TEXT NOT NULL,
+                temperature REAL,
+                max_output_tokens INTEGER,
+                max_history INTEGER NOT NULL,
+                max_context_chars INTEGER NOT NULL,
+                include_memories INTEGER NOT NULL,
+                include_learned_apps INTEGER NOT NULL,
+                include_skills INTEGER NOT NULL,
+                connect_timeout_ms INTEGER NOT NULL,
+                read_timeout_ms INTEGER NOT NULL,
+                max_retries INTEGER NOT NULL,
+                retry_backoff_ms INTEGER NOT NULL,
+                allow_global_fallback INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS model_routing_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT,
+                agent_id TEXT NOT NULL,
+                primary_target TEXT,
+                used_target TEXT NOT NULL,
+                is_fallback INTEGER NOT NULL,
+                fallback_reason TEXT,
+                http_code INTEGER NOT NULL,
+                latency_ms INTEGER NOT NULL,
+                timestamp INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_routing_logs_ts ON model_routing_logs(timestamp DESC)")
+    }
+
     fun addMemory(category: String, content: String): Long {
+        val clean = content.trim()
+        if (clean.isBlank() || com.rose.os.core.communication.SecretScrubber.looksLikeCredentialMemory(clean)) {
+            return -1L
+        }
         val cv = ContentValues().apply {
             put("category", category)
-            put("content", content)
+            put("content", clean)
             put("created_at", System.currentTimeMillis())
         }
         return writableDatabase.insert("memories", null, cv)
@@ -208,6 +290,22 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
             }
         }
         return out
+    }
+
+    fun searchMemories(query: String, category: String? = null, limit: Int = 10): List<MemoryRecord> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return listMemories(limit)
+        val tokens = trimmed.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }.take(6)
+        val all = listMemories(200).filter { category == null || it.category.equals(category, true) }
+        return all.map { rec ->
+            val lower = rec.content.lowercase()
+            val hits = tokens.count { lower.contains(it) }
+            rec to hits
+        }
+            .filter { it.second > 0 || it.first.content.contains(trimmed, true) }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
     }
 
     fun upsertLearnedApp(packageName: String, appLabel: String, elements: List<String>) {
@@ -507,7 +605,9 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         badge: String?,
         planSteps: List<String>,
         savedFiles: List<String> = emptyList(),
-        previewHtmlPath: String? = null
+        previewHtmlPath: String? = null,
+        isGuest: Boolean = false,
+        sessionOwnerId: String = ""
     ): Long {
         val cv = ContentValues().apply {
             put("from_user", if (fromUser) 1 else 0)
@@ -519,16 +619,20 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
             put("timestamp", System.currentTimeMillis())
             put("saved_files", savedFiles.joinToString("\n"))
             put("preview_path", previewHtmlPath)
+            put("is_guest", if (isGuest) 1 else 0)
+            put("session_owner_id", sessionOwnerId)
         }
         return writableDatabase.insert("chat_messages", null, cv)
     }
 
-    fun listChatMessages(limit: Int = 60): List<SavedChatMessage> {
+    fun listChatMessages(limit: Int = 60, includeGuest: Boolean = false): List<SavedChatMessage> {
         val out = mutableListOf<SavedChatMessage>()
-        readableDatabase.rawQuery(
-            "SELECT id, from_user, agent_name, title, body, badge, plan_steps, timestamp, saved_files, preview_path FROM chat_messages ORDER BY id DESC LIMIT ?",
-            arrayOf(limit.toString())
-        ).use { c ->
+        val sql = if (includeGuest) {
+            "SELECT id, from_user, agent_name, title, body, badge, plan_steps, timestamp, saved_files, preview_path FROM chat_messages ORDER BY id DESC LIMIT ?"
+        } else {
+            "SELECT id, from_user, agent_name, title, body, badge, plan_steps, timestamp, saved_files, preview_path FROM chat_messages WHERE is_guest = 0 ORDER BY id DESC LIMIT ?"
+        }
+        readableDatabase.rawQuery(sql, arrayOf(limit.toString())).use { c ->
             while (c.moveToNext()) {
                 val filesRaw = if (c.isNull(8)) "" else c.getString(8)
                 val preview = if (c.isNull(9)) null else c.getString(9)?.takeIf { it.isNotBlank() }
@@ -551,9 +655,15 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         return out.reversed()
     }
 
+    fun deleteGuestChatMessages(): Int =
+        writableDatabase.delete("chat_messages", "is_guest = 1", null)
+
     fun clearChatMessages() {
         writableDatabase.delete("chat_messages", null, null)
     }
+
+    fun ownerProfile(): UserProfile? =
+        listUsers().firstOrNull { it.role == AccessLevel.OWNER }
 
     fun deleteMemory(id: Long): Boolean =
         writableDatabase.delete("memories", "id = ?", arrayOf(id.toString())) > 0
@@ -562,7 +672,8 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         writableDatabase.delete("app_maps", "package_name = ?", arrayOf(packageName)) > 0
 
     fun deleteUser(userId: String): Boolean {
-        if (userId == "owner-raza") return false
+        val target = listUsers().firstOrNull { it.id == userId } ?: return false
+        if (target.role == AccessLevel.OWNER) return false
         return writableDatabase.delete("users", "id = ?", arrayOf(userId)) > 0
     }
 
@@ -583,13 +694,17 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
 
     fun importBackupBundle(bundle: RoseBackupBundle): String {
         val existingMemContents = listMemories(limit = 500).map { it.content.trim().lowercase() }.toMutableSet()
+        val existingOwnerId = ownerProfile()?.id
         var addedMemories = 0
         val db = writableDatabase
         db.beginTransaction()
         try {
             bundle.memories.forEach { m ->
                 val norm = m.content.trim().lowercase()
-                if (norm.isNotBlank() && existingMemContents.add(norm)) {
+                if (norm.isNotBlank() &&
+                    !com.rose.os.core.communication.SecretScrubber.looksLikeCredentialMemory(m.content) &&
+                    existingMemContents.add(norm)
+                ) {
                     val cv = ContentValues().apply {
                         put("category", m.category)
                         put("content", m.content.trim())
@@ -620,7 +735,7 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
                 db.insertWithOnConflict("lessons", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
             bundle.users.forEach { u ->
-                val safeRole = if (u.id != "owner-raza" && u.role == AccessLevel.OWNER) {
+                val safeRole = if (u.id != existingOwnerId && u.role == AccessLevel.OWNER) {
                     AccessLevel.TRUSTED_GUEST
                 } else {
                     u.role
@@ -645,8 +760,198 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         return "Merged $addedMemories new memories, ${bundle.learnedApps.size} app maps, ${bundle.lessons.size} lessons, ${bundle.users.size} profiles, ${bundle.extensions.size} extensions."
     }
 
+    fun upsertProviderAccount(acct: com.rose.os.core.ai.ProviderAccount) {
+        val cv = ContentValues().apply {
+            put("account_id", acct.accountId)
+            put("display_name", acct.displayName)
+            put("type", acct.type.name)
+            put("base_url", acct.baseUrl)
+            put("api_key_ref", acct.apiKeyRef.alias)
+            put("enabled", if (acct.enabled) 1 else 0)
+            put("is_free", if (acct.isFreeTier) 1 else 0)
+            put("discovered_models", acct.discoveredModels.joinToString("\n"))
+            put("last_health", acct.lastHealthStatus)
+            put("last_checked", acct.lastCheckedMs)
+        }
+        writableDatabase.insertWithOnConflict("provider_accounts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listProviderAccounts(): List<com.rose.os.core.ai.ProviderAccount> {
+        val out = mutableListOf<com.rose.os.core.ai.ProviderAccount>()
+        readableDatabase.rawQuery(
+            "SELECT account_id, display_name, type, base_url, api_key_ref, enabled, is_free, discovered_models, last_health, last_checked FROM provider_accounts ORDER BY account_id",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val type = runCatching { com.rose.os.core.ai.AiProviderType.valueOf(c.getString(2)) }
+                    .getOrDefault(com.rose.os.core.ai.AiProviderType.OPENAI_COMPATIBLE)
+                val models = c.getString(7).split("\n").filter { it.isNotBlank() }
+                out.add(
+                    com.rose.os.core.ai.ProviderAccount(
+                        accountId = c.getString(0),
+                        displayName = c.getString(1),
+                        type = type,
+                        baseUrl = c.getString(3),
+                        apiKeyRef = com.rose.os.core.ai.VaultKeyRef(c.getString(4)),
+                        enabled = c.getInt(5) == 1,
+                        isFreeTier = c.getInt(6) == 1,
+                        discoveredModels = models,
+                        lastHealthStatus = c.getString(8),
+                        lastCheckedMs = c.getLong(9)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun upsertAgentModelConfig(cfg: com.rose.os.core.ai.AgentModelConfig) {
+        val fbArr = JSONArray()
+        cfg.fallbackTargets.forEach { t ->
+            fbArr.put(JSONObject().put("accountId", t.accountId).put("modelId", t.modelId))
+        }
+        val cv = ContentValues().apply {
+            put("agent_id", cfg.agentId)
+            put("primary_account_id", cfg.primaryTarget?.accountId)
+            put("primary_model_id", cfg.primaryTarget?.modelId)
+            put("fallbacks_json", fbArr.toString())
+            put("system_instructions", cfg.systemInstructions)
+            if (cfg.temperature != null) put("temperature", cfg.temperature.toDouble()) else putNull("temperature")
+            if (cfg.maxOutputTokens != null) put("max_output_tokens", cfg.maxOutputTokens) else putNull("max_output_tokens")
+            put("max_history", cfg.contextPolicy.maxHistoryMessages)
+            put("max_context_chars", cfg.contextPolicy.maxContextChars)
+            put("include_memories", if (cfg.contextPolicy.includeMemories) 1 else 0)
+            put("include_learned_apps", if (cfg.contextPolicy.includeLearnedApps) 1 else 0)
+            put("include_skills", if (cfg.contextPolicy.includeActiveSkills) 1 else 0)
+            put("connect_timeout_ms", cfg.timeoutPolicy.connectTimeoutMs)
+            put("read_timeout_ms", cfg.timeoutPolicy.readTimeoutMs)
+            put("max_retries", cfg.timeoutPolicy.maxRetries)
+            put("retry_backoff_ms", cfg.timeoutPolicy.retryBackoffMs)
+            put("allow_global_fallback", if (cfg.allowGlobalFallback) 1 else 0)
+        }
+        writableDatabase.insertWithOnConflict("agent_model_configs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listAgentModelConfigs(): List<com.rose.os.core.ai.AgentModelConfig> {
+        val out = mutableListOf<com.rose.os.core.ai.AgentModelConfig>()
+        readableDatabase.rawQuery(
+            """
+            SELECT agent_id, primary_account_id, primary_model_id, fallbacks_json, system_instructions,
+                   temperature, max_output_tokens, max_history, max_context_chars, include_memories,
+                   include_learned_apps, include_skills, connect_timeout_ms, read_timeout_ms,
+                   max_retries, retry_backoff_ms, allow_global_fallback
+            FROM agent_model_configs
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val agentId = c.getString(0)
+                val pAcct = if (c.isNull(1)) null else c.getString(1)?.takeIf { it.isNotBlank() }
+                val pModel = if (c.isNull(2)) null else c.getString(2)?.takeIf { it.isNotBlank() }
+                val primary = if (pAcct != null && pModel != null) com.rose.os.core.ai.ModelTarget(pAcct, pModel) else null
+                val fallbacks = mutableListOf<com.rose.os.core.ai.ModelTarget>()
+                runCatching {
+                    val arr = JSONArray(c.getString(3))
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val a = obj.optString("accountId")
+                        val m = obj.optString("modelId")
+                        if (a.isNotBlank() && m.isNotBlank()) {
+                            fallbacks.add(com.rose.os.core.ai.ModelTarget(a, m))
+                        }
+                    }
+                }
+                val defaults = com.rose.os.core.ai.ModelRegistry.defaultSpecialists()
+                    .firstOrNull { it.agentId == agentId }?.defaults
+                out.add(
+                    com.rose.os.core.ai.AgentModelConfig(
+                        agentId = agentId,
+                        primaryTarget = primary,
+                        fallbackTargets = fallbacks,
+                        systemInstructions = c.getString(4),
+                        temperature = if (c.isNull(5)) null else c.getDouble(5).toFloat(),
+                        maxOutputTokens = if (c.isNull(6)) null else c.getInt(6),
+                        contextPolicy = com.rose.os.core.ai.ContextPolicy(
+                            maxHistoryMessages = c.getInt(7),
+                            maxContextChars = c.getInt(8),
+                            includeMemories = c.getInt(9) == 1,
+                            includeLearnedApps = c.getInt(10) == 1,
+                            includeActiveSkills = c.getInt(11) == 1
+                        ),
+                        timeoutPolicy = com.rose.os.core.ai.TimeoutPolicy(
+                            connectTimeoutMs = c.getInt(12),
+                            readTimeoutMs = c.getInt(13),
+                            maxRetries = c.getInt(14),
+                            retryBackoffMs = c.getLong(15)
+                        ),
+                        requiredCapabilities = defaults?.requiredCapabilities ?: setOf(com.rose.os.core.ai.ModelCapability.TEXT),
+                        allowGlobalFallback = c.getInt(16) == 1
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun deleteAgentModelConfig(agentId: String): Boolean =
+        writableDatabase.delete("agent_model_configs", "agent_id = ?", arrayOf(agentId)) > 0
+
+    fun recordModelRoutingLog(ev: com.rose.os.core.ai.ModelRoutingEvent) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("task_id", ev.taskId)
+            put("agent_id", ev.agentId)
+            put("primary_target", ev.primaryTarget)
+            put("used_target", ev.usedTarget)
+            put("is_fallback", if (ev.isFallback) 1 else 0)
+            put("fallback_reason", ev.fallbackReason)
+            put("http_code", ev.httpCode)
+            put("latency_ms", ev.latencyMs)
+            put("timestamp", ev.timestampMs)
+        }
+        db.insert("model_routing_logs", null, cv)
+        // Keep bounded at 500 newest rows to protect phone storage
+        db.execSQL("DELETE FROM model_routing_logs WHERE id NOT IN (SELECT id FROM model_routing_logs ORDER BY id DESC LIMIT 500)")
+    }
+
+    fun listModelRoutingLogs(limit: Int = 100): List<com.rose.os.core.ai.ModelRoutingEvent> {
+        val out = mutableListOf<com.rose.os.core.ai.ModelRoutingEvent>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, task_id, agent_id, primary_target, used_target, is_fallback, fallback_reason, http_code, latency_ms, timestamp
+            FROM model_routing_logs ORDER BY timestamp DESC LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.ai.ModelRoutingEvent(
+                        id = c.getLong(0),
+                        taskId = if (c.isNull(1)) null else c.getString(1),
+                        agentId = c.getString(2),
+                        primaryTarget = if (c.isNull(3)) null else c.getString(3),
+                        usedTarget = c.getString(4),
+                        isFallback = c.getInt(5) == 1,
+                        fallbackReason = if (c.isNull(6)) null else c.getString(6),
+                        httpCode = c.getInt(7),
+                        latencyMs = c.getLong(8),
+                        timestampMs = c.getLong(9)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun pruneOldLogs(maxSecurityRows: Int = 200) {
+        writableDatabase.execSQL(
+            "DELETE FROM security_events WHERE id NOT IN (SELECT id FROM security_events ORDER BY id DESC LIMIT ?)",
+            arrayOf(maxSecurityRows)
+        )
+    }
+
     companion object {
         private const val DB_NAME = "rose_os.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

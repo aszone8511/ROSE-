@@ -5,13 +5,17 @@ package com.rose.os.core.orchestrator
  * Never uses dynamic code execution or eval.
  */
 object SafeMathEvaluator {
+    private val dateLikeRegex = Regex("^\\s*\\d{1,4}[-/]\\d{1,2}[-/]\\d{1,4}\\s*$")
+
     fun evaluate(raw: String): Double? {
+        if (dateLikeRegex.matches(raw)) return null
         val cleaned = raw
             .replace("×", "*")
             .replace("÷", "/")
             .replace(Regex("(?i)what\\s+is|calculate|compute|solve|equals|\\?"), "")
             .trim()
         if (cleaned.isBlank() || !cleaned.any { it.isDigit() }) return null
+        if (!cleaned.any { it in "+-*/()" }) return null
         val parser = Parser(cleaned)
         return try {
             val result = parser.parseExpression()

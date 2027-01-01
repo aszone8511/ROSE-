@@ -71,7 +71,8 @@ fun MarketplaceScreen(
     mcpClient: McpJsonRpcClient,
     onPersist: () -> Unit,
     onPersistSnapshots: () -> Unit = {},
-    onDeleteEntry: (String) -> Unit = {}
+    onDeleteEntry: (String) -> Unit = {},
+    onRequestBiometric: (String, (Boolean, String) -> Unit) -> Unit = { _, cb -> cb(true, "Owner verified.") }
 ) {
     val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(MarketTab.LIBRARY) }
@@ -439,9 +440,23 @@ fun MarketplaceScreen(
                                         variant = RoseButtonVariant.TONAL,
                                         compact = true,
                                         onClick = {
-                                            marketplace.transition(entry.id, nextStatus, "Owner updated")
-                                            onPersist()
-                                            statusBanner = "${entry.name} → ${nextStatus.label} (saved)"
+                                            val needsBio = nextStatus == ExtensionStatus.ACTIVE &&
+                                                entry.securityReport?.riskLevel == RiskLevel.HIGH
+                                            if (needsBio) {
+                                                onRequestBiometric("Activate high-risk extension: ${entry.name}") { ok, msg ->
+                                                    if (ok) {
+                                                        marketplace.transition(entry.id, nextStatus, "Owner approved via biometric")
+                                                        onPersist()
+                                                        statusBanner = "${entry.name} → ${nextStatus.label} (biometric verified)"
+                                                    } else {
+                                                        statusBanner = "Activation cancelled: $msg"
+                                                    }
+                                                }
+                                            } else {
+                                                marketplace.transition(entry.id, nextStatus, "Owner updated")
+                                                onPersist()
+                                                statusBanner = "${entry.name} → ${nextStatus.label} (saved)"
+                                            }
                                         }
                                     )
                                 }

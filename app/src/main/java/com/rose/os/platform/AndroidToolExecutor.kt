@@ -1,12 +1,17 @@
 package com.rose.os.platform
 
 import android.accessibilityservice.AccessibilityService
+import com.rose.os.core.ai.HttpTransport
+import com.rose.os.core.ai.UrlConnectionTransport
+import com.rose.os.core.communication.SecretScrubber
 import com.rose.os.core.extensions.AgentSkillParser
 import com.rose.os.core.extensions.CapabilityMarketplaceStore
 import com.rose.os.core.extensions.ExtensionEntry
 import com.rose.os.core.extensions.ExtensionKind
 import com.rose.os.core.extensions.ExtensionStatus
+import com.rose.os.core.extensions.ExternalUrlGuard
 import com.rose.os.core.extensions.GitHubRepoClient
+import com.rose.os.core.extensions.McpJsonRpcClient
 import com.rose.os.core.extensions.RiskLevel
 import com.rose.os.core.extensions.SecurityAuditor
 import com.rose.os.core.orchestrator.ExecutionOutcome
@@ -22,10 +27,13 @@ import com.rose.os.platform.system.RoseNotificationListenerService
 import com.rose.os.platform.system.SystemControlBridge
 import com.rose.os.platform.termux.TermuxBridge
 import com.rose.os.platform.workspace.WorkspaceFileStore
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 class AndroidToolExecutor(
     private val appLauncher: AppLauncherRepository,
@@ -38,7 +46,11 @@ class AndroidToolExecutor(
     private val onPersistMarketplace: () -> Unit,
     private val onOpenPreview: (String) -> Unit,
     private val configuredAiCount: () -> Int,
-    private val ownerName: () -> String = { "Raza" }
+    private val ownerName: () -> String = { "Raza" },
+    private val mcpClient: McpJsonRpcClient? = null,
+    private val transport: HttpTransport = UrlConnectionTransport(),
+    private val visionAnalyzer: (suspend (prompt: String, base64Jpeg: String) -> Result<String>)? = null,
+    private val screenshotExecutor: Executor = Executors.newSingleThreadExecutor()
 ) : ToolExecutor {
 
     override suspend fun execute(toolName: String, arguments: Map<String, String>): ExecutionOutcome {
@@ -437,6 +449,221 @@ class AndroidToolExecutor(
                 } else {
                     ExecutionOutcome(toolName, false, emptyList(), result.exceptionOrNull()?.message ?: "Termux dispatch failed.", "TERMUX_UNAVAILABLE")
                 }
+            }
+
+            "file_mkdir" -> {
+                val path = arguments["path"].orEmpty().trim()
+                if (path.isBlank()) {
+                    ExecutionOutcome(toolName, false, emptyList(), "Folder path cannot be empty.", "INVALID_ARGUMENT")
+                } else {
+                    workspaceStore.mkdir(path).fold(
+                        onSuccess = { safe ->
+                            ExecutionOutcome(toolName, true, listOf(VerificationEvidence("folder_created", safe)), "Created folder '$safe'.")
+                        },
+                        onFailure = { e ->
+                            ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Failed to create folder.", "MKDIR_FAILED")
+                        }
+                    )
+                }
+            }
+
+            "file_move" -> {
+                val src = arguments["source"].orEmpty().trim()
+                val dst = arguments["dest"].orEmpty().trim()
+                if (src.isBlank() || dst.isBlank()) {
+                    ExecutionOutcome(toolName, false, emptyList(), "Provide both source and destination paths.", "INVALID_ARGUMENT")
+                } else {
+                    workspaceStore.moveFile(src, dst).fold(
+                        onSuccess = { info ->
+                            val evidence = buildList {
+                                add(VerificationEvidence("file_moved_to", info.relativePath))
+                                if (!workspaceStore.exists(src)) add(VerificationEvidence("file_source_removed", src))
+                            }
+                            ExecutionOutcome(toolName, true, evidence, "Moved '$src' to '${info.relativePath}'.")
+                        },
+                        onFailure = { e ->
+                            ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Move failed.", "MOVE_FAILED")
+                        }
+                    )
+                }
+            }
+
+            "file_delete" -> {
+                val path = arguments["path"].orEmpty().trim()
+                if (path.isBlank()) {
+                    ExecutionOutcome(toolName, false, emptyList(), "Specify a workspace file path to delete.", "INVALID_ARGUMENT")
+                } else if (workspaceStore.deleteFile(path)) {
+                    ExecutionOutcome(toolName, true, listOf(VerificationEvidence("file_deleted", path)), "Deleted '$path'.")
+                } else {
+                    ExecutionOutcome(toolName, false, emptyList(), "File '$path' was not found or blocked.", "FILE_NOT_FOUND")
+                }
+            }
+
+            "downloads_search" -> {
+                val q = arguments["query"].orEmpty().trim()
+                systemBridge.searchDownloads(q).fold(
+                    onSuccess = { hits ->
+                        val summary = if (hits.isEmpty()) {
+                            "No matching files found in Downloads${if (q.isNotBlank()) " for '$q'" else ""}."
+                        } else {
+                            "Downloads (${hits.size}):\n" + hits.joinToString("\n") { "• $it" }
+                        }
+                        ExecutionOutcome(toolName, true, listOf(VerificationEvidence("downloads_count", hits.size.toString())), summary)
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Could not search Downloads.", "STORAGE_ERROR")
+                    }
+                )
+            }
+
+            "web_fetch" -> {
+                val url = arguments["url"].orEmpty().trim()
+                val safeUrl = ExternalUrlGuard.validateHttpsUrl(url).getOrElse { e ->
+                    return ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Blocked URL.", "UNSAFE_URL")
+                }
+                val res = transport.get(safeUrl, mapOf("User-Agent" to "ROSE-OS-Android/9.0"))
+                if (res.code in 200..299 && res.body.isNotBlank()) {
+                    val stripped = res.body
+                        .replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+                        .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+                        .replace(Regex("<[^>]+>"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                        .take(1800)
+                    ExecutionOutcome(
+                        toolName,
+                        true,
+                        listOf(VerificationEvidence("http_status", "${res.code} $safeUrl")),
+                        "Fetched from $safeUrl:\n${SecretScrubber.redact(stripped)}"
+                    )
+                } else {
+                    ExecutionOutcome(toolName, false, emptyList(), "Fetch failed (HTTP ${res.code}).", "HTTP_ERROR")
+                }
+            }
+
+            "media_control" -> {
+                val action = arguments["action"].orEmpty().ifBlank { "toggle" }
+                systemBridge.mediaControl(action).fold(
+                    onSuccess = { msg ->
+                        ExecutionOutcome(toolName, true, listOf(VerificationEvidence("media_key_sent", action)), msg)
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Media control failed.", "MEDIA_FAILED")
+                    }
+                )
+            }
+
+            "volume_set" -> {
+                val stream = arguments["stream"].orEmpty().ifBlank { "media" }
+                val level = arguments["level"]?.toIntOrNull()
+                    ?: return ExecutionOutcome(toolName, false, emptyList(), "Specify a volume level from 0 to 100.", "INVALID_ARGUMENT")
+                systemBridge.setVolume(stream, level).fold(
+                    onSuccess = { actual ->
+                        ExecutionOutcome(toolName, true, listOf(VerificationEvidence("volume_readback", "$stream=$actual%")), "$stream volume set to $actual%.")
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Volume change failed.", "VOLUME_FAILED")
+                    }
+                )
+            }
+
+            "brightness_set" -> {
+                val level = arguments["level"]?.toIntOrNull()
+                    ?: return ExecutionOutcome(toolName, false, emptyList(), "Specify a brightness level from 5 to 100.", "INVALID_ARGUMENT")
+                systemBridge.setBrightness(level).fold(
+                    onSuccess = { actual ->
+                        ExecutionOutcome(toolName, true, listOf(VerificationEvidence("brightness_readback", "$actual%")), "Screen brightness set to $actual%.")
+                    },
+                    onFailure = { e ->
+                        val code = if (e is SecurityException) "MISSING_PERMISSION" else "BRIGHTNESS_FAILED"
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Brightness change failed.", code)
+                    }
+                )
+            }
+
+            "browser_open" -> {
+                val url = arguments["url"].orEmpty().trim()
+                val safeUrl = ExternalUrlGuard.validateHttpsUrl(url).getOrElse { e ->
+                    return ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Only HTTPS URLs are allowed.", "UNSAFE_URL")
+                }
+                systemBridge.openBrowser(safeUrl).fold(
+                    onSuccess = { opened ->
+                        ExecutionOutcome(toolName, true, listOf(VerificationEvidence("browser_opened", opened)), "Opened $opened in browser.")
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Could not open browser.", "BROWSER_FAILED")
+                    }
+                )
+            }
+
+            "share_content" -> {
+                val text = arguments["text"].orEmpty()
+                systemBridge.shareText(text).fold(
+                    onSuccess = { msg ->
+                        ExecutionOutcome(toolName, true, listOf(VerificationEvidence("share_sheet", "${text.length} chars")), msg)
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Could not share.", "SHARE_FAILED")
+                    }
+                )
+            }
+
+            "swipe_screen" -> {
+                val dir = arguments["direction"].orEmpty().ifBlank { "up" }
+                val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val ok = service.performSwipe(dir)
+                ExecutionOutcome(
+                    toolName,
+                    ok,
+                    if (ok) listOf(VerificationEvidence("swiped", dir)) else emptyList(),
+                    if (ok) "Swiped $dir." else "Could not perform swipe gesture."
+                )
+            }
+
+            "screen_screenshot" -> {
+                val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val prompt = arguments["prompt"].orEmpty().ifBlank { "Summarize what is clearly visible on this Android screen." }
+                val b64 = service.captureScreenshotBase64(screenshotExecutor).getOrElse { e ->
+                    val code = if (e.message?.contains("FLAG_SECURE", true) == true) "FLAG_SECURE" else "SCREENSHOT_FAILED"
+                    return ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Screenshot capture failed.", code)
+                }
+                val analyzer = visionAnalyzer
+                    ?: return ExecutionOutcome(toolName, false, emptyList(), "Vision model analyzer is not configured.", "NO_PROVIDER_CONFIGURED")
+                analyzer(prompt, b64).fold(
+                    onSuccess = { desc ->
+                        ExecutionOutcome(toolName, true, listOf(VerificationEvidence("screenshot_analyzed", service.foregroundPackage())), desc)
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "Vision analysis failed.", "VISION_FAILED")
+                    }
+                )
+            }
+
+            "mcp_call" -> {
+                val client = mcpClient
+                    ?: return ExecutionOutcome(toolName, false, emptyList(), "MCP client is unavailable.", "MCP_UNAVAILABLE")
+                val serverUrl = arguments["server_url"].orEmpty().trim()
+                val remoteTool = arguments["tool_name"].orEmpty().trim()
+                val rawArgs = arguments["arguments_json"].orEmpty().ifBlank { "{}" }
+                if (serverUrl.isBlank() || remoteTool.isBlank()) {
+                    return ExecutionOutcome(toolName, false, emptyList(), "Provide server_url and tool_name for mcp_call.", "INVALID_ARGUMENT")
+                }
+                val parsedArgs = runCatching { JSONObject(rawArgs) }.getOrElse {
+                    return ExecutionOutcome(toolName, false, emptyList(), "Invalid JSON in arguments_json.", "INVALID_ARGUMENT")
+                }
+                client.callTool(serverUrl, remoteTool, parsedArgs).fold(
+                    onSuccess = { body ->
+                        ExecutionOutcome(
+                            toolName,
+                            true,
+                            listOf(VerificationEvidence("mcp_tool", "$remoteTool@$serverUrl")),
+                            SecretScrubber.redact(body).take(1600)
+                        )
+                    },
+                    onFailure = { e ->
+                        ExecutionOutcome(toolName, false, emptyList(), e.message ?: "MCP call failed.", "MCP_ERROR")
+                    }
+                )
             }
 
             "audit_integrations" -> {

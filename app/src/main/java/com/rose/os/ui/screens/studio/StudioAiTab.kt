@@ -67,7 +67,10 @@ fun LazyListScope.studioAiTabContent(
     onToggleProviderExpand: (String) -> Unit,
     tick: Int,
     onBumpTick: () -> Unit,
-    onStatusNote: (String) -> Unit
+    onStatusNote: (String) -> Unit,
+    agentConfigs: Map<String, com.rose.os.core.ai.AgentModelConfig> = emptyMap(),
+    expandedAgentId: String? = null,
+    onToggleAgentExpand: ((String) -> Unit)? = null
 ) {
     item(key = "smart-connect-hero") {
         GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
@@ -271,5 +274,18 @@ fun LazyListScope.studioAiTabContent(
                 )
             }
         }
+    }
+
+    if (onToggleAgentExpand != null) {
+        studioAgentModelsSection(
+            app = app,
+            scope = scope,
+            providers = cachedProviders,
+            agentConfigs = agentConfigs,
+            modelsMap = modelsMap,
+            expandedAgentId = expandedAgentId,
+            onToggleAgentExpand = onToggleAgentExpand,
+            onStatusNote = onStatusNote
+        )
     }
 }

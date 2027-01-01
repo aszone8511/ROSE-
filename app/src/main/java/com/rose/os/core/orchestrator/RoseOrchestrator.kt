@@ -1,12 +1,16 @@
 package com.rose.os.core.orchestrator
 
+import com.rose.os.core.agents.AgentMessage
+import com.rose.os.core.agents.AgentMessageBus
 import com.rose.os.core.agents.AgentRuntimeState
 import com.rose.os.core.agents.CoreAgentId
 import com.rose.os.core.agents.DepartmentSpec
 import com.rose.os.core.agents.RoseEcosystemRegistry
 import com.rose.os.core.ai.AiRouter
 import com.rose.os.core.ai.ChatMessage
+import com.rose.os.core.ai.ModelRegistry
 import com.rose.os.core.ai.SelfImprovementEngine
+import com.rose.os.core.communication.RoseResponseComposer
 import com.rose.os.core.security.PermissionPolicy
 import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.UserProfile
@@ -60,7 +64,11 @@ data class OrchestrationResult(
     val needsConfirmation: Boolean = false,
     val pendingPrompt: String? = null,
     val savedFiles: List<String> = emptyList(),
-    val previewHtmlPath: String? = null
+    val previewHtmlPath: String? = null,
+    val traceMessages: List<AgentMessage> = emptyList(),
+    val taskPlan: TaskPlan? = null,
+    val usedModelLabel: String? = null,
+    val fallbackUsed: Boolean = false
 )
 
 interface ToolExecutor {
@@ -103,7 +111,12 @@ class RoseOrchestrator(
     private val selfImprovement: SelfImprovementEngine = SelfImprovementEngine(),
     private val conversationHistory: MutableList<ChatMessage> = mutableListOf(),
     private val contextMemoryProvider: ContextMemoryProvider = object : ContextMemoryProvider {},
-    private val enableAgenticLoop: Boolean = true
+    private val enableAgenticLoop: Boolean = true,
+    private val modelRegistry: ModelRegistry? = null,
+    private val messageBus: AgentMessageBus? = null,
+    private val evidenceVerifier: IndependentEvidenceVerifier = object : IndependentEvidenceVerifier {},
+    private val defaultModelsProvider: () -> Map<String, String> = { emptyMap() },
+    private val enableMultiAgentDag: Boolean = true
 ) {
     fun seedConversationHistory(messages: List<ChatMessage>) {
         synchronized(conversationHistory) {
@@ -128,13 +141,13 @@ class RoseOrchestrator(
         val lower = rawPrompt.trim().lowercase()
         val dept = registry.suggestDepartmentForPrompt(rawPrompt)
 
-        if (lower.contains("ultron") || lower.contains("audit") || lower.contains("verify all") || lower.contains("security check")) {
+        if (lower.contains("ultron") || lower.contains("audit all") || lower.contains("audit integrations") || lower.contains("verify all") || lower.contains("security check")) {
             return RoutingDecision(
                 handler = CoreAgentId.ULTRON,
                 department = registry.departmentById("finance_legal") ?: dept,
                 reason = "Verification, security, or audit request",
                 suggestedTool = "audit_integrations",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -191,7 +204,9 @@ class RoseOrchestrator(
             )
         }
 
-        if (lower.startsWith("tap ") || lower.startsWith("click ") || lower.startsWith("press ") && !lower.contains("back") && !lower.contains("home")) {
+        if ((lower.startsWith("tap ") || lower.startsWith("click ") || lower.startsWith("press ")) &&
+            !lower.contains("back") && !lower.contains("home")
+        ) {
             return RoutingDecision(
                 handler = CoreAgentId.FRIDAY,
                 department = registry.departmentById("automation") ?: dept,
@@ -231,7 +246,7 @@ class RoseOrchestrator(
             )
         }
 
-        if (lower == "go back" || lower == "press back" || lower == "back") {
+        if (lower == "go back" || lower == "press back" || lower == "tap back" || lower == "back") {
             return RoutingDecision(
                 handler = CoreAgentId.FRIDAY,
                 department = registry.departmentById("automation") ?: dept,
@@ -241,7 +256,7 @@ class RoseOrchestrator(
             )
         }
 
-        if (lower == "go home" || lower == "press home" || lower == "home screen") {
+        if (lower == "go home" || lower == "press home" || lower == "tap home" || lower == "home screen") {
             return RoutingDecision(
                 handler = CoreAgentId.FRIDAY,
                 department = registry.departmentById("automation") ?: dept,
@@ -251,7 +266,15 @@ class RoseOrchestrator(
             )
         }
 
-        if (lower.startsWith("open ") || lower.contains("launch ") || Regex("\\bopen\\s+[a-z0-9]").containsMatchIn(lower)) {
+        val isMultiStepOrQuestion = lower.contains(" and ") || lower.contains(" then ") ||
+            lower.startsWith("how ") || lower.startsWith("why ") || lower.startsWith("what ") ||
+            lower.contains("?") || lower.split(Regex("\\s+")).size > 6
+        if (!isMultiStepOrQuestion && (
+                lower.startsWith("open ") && !lower.startsWith("open source") && !lower.startsWith("open ai") ||
+                    lower.startsWith("launch ") ||
+                    Regex("^(?:please\\s+|hey\\s+rose[,\\s]+)?(?:open|launch)\\s+[a-z0-9]").containsMatchIn(lower)
+                )
+        ) {
             return RoutingDecision(
                 handler = CoreAgentId.FRIDAY,
                 department = registry.departmentById("automation") ?: dept,
@@ -267,6 +290,74 @@ class RoseOrchestrator(
                 department = registry.departmentById("automation") ?: dept,
                 reason = "Screen inspection fast-path",
                 suggestedTool = "read_screen",
+                requiredCapability = RoseCapability.SCREEN_CONTROL
+            )
+        }
+
+        if (lower.contains("visually") && lower.contains("screen") ||
+            lower.contains("screenshot") && (lower.contains("analyze") || lower.contains("describe") || lower.contains("explain"))
+        ) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "On-demand visual screen analysis",
+                suggestedTool = "screen_screenshot",
+                requiredCapability = RoseCapability.CAMERA_VISION
+            )
+        }
+
+        if (Regex("^(?:please\\s+)?(?:pause|play|resume|skip|next\\s+track|previous\\s+track|stop\\s+music)\\b").containsMatchIn(lower) &&
+            !lower.contains(" and ") && lower.split(Regex("\\s+")).size <= 5
+        ) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Media playback control",
+                suggestedTool = "media_control",
+                requiredCapability = RoseCapability.OPEN_APPS
+            )
+        }
+
+        if (lower.contains("volume") && Regex("\\b\\d{1,3}\\b").containsMatchIn(lower) &&
+            (lower.contains("set") || lower.contains("turn") || lower.contains("change"))
+        ) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Set device volume",
+                suggestedTool = "volume_set",
+                requiredCapability = RoseCapability.SYSTEM_FILES
+            )
+        }
+
+        if (lower.contains("brightness") &&
+            (Regex("\\b\\d{1,3}\\b").containsMatchIn(lower) || lower.contains("down") || lower.contains("up") || lower.contains("low") || lower.contains("high") || lower.contains("max"))
+        ) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Set screen brightness",
+                suggestedTool = "brightness_set",
+                requiredCapability = RoseCapability.SYSTEM_FILES
+            )
+        }
+
+        if (lower.contains("downloads") && (lower.contains("find") || lower.contains("search") || lower.contains("list") || lower.contains("show"))) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("memory_admin") ?: dept,
+                reason = "Search Downloads folder",
+                suggestedTool = "downloads_search",
+                requiredCapability = RoseCapability.SYSTEM_FILES
+            )
+        }
+
+        if (Regex("^swipe\\s+(up|down|left|right)\\b").containsMatchIn(lower)) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Swipe gesture",
+                suggestedTool = "swipe_screen",
                 requiredCapability = RoseCapability.SCREEN_CONTROL
             )
         }
@@ -371,17 +462,20 @@ class RoseOrchestrator(
             )
         }
 
+        val wantsInstallAction = !lower.startsWith("how ") && !lower.startsWith("why ") && !lower.startsWith("what ") &&
+            Regex("\\binstall\\s+(this|the|repo|plugin|mcp|skill|extension|package|tool)\\b").containsMatchIn(lower)
         if (lower.contains("plan") || lower.contains("research") || lower.contains("compare") ||
             lower.contains("design") || lower.contains("strategy") || lower.contains("framework") ||
             lower.contains("improve") || lower.contains("build") || lower.contains("create") ||
             lower.contains("landing") || lower.contains("website") || lower.contains("html") ||
+            lower.contains(" and ") || lower.contains(" then ") ||
             lower.split(" ").size >= 10
         ) {
             return RoutingDecision(
                 handler = CoreAgentId.JARVIS,
                 department = dept,
                 reason = "Multi-step reasoning or specialized department task",
-                requiredCapability = if (lower.contains("install")) RoseCapability.INSTALL_EXTERNAL_TOOL else RoseCapability.CHAT
+                requiredCapability = if (wantsInstallAction) RoseCapability.INSTALL_EXTERNAL_TOOL else RoseCapability.CHAT
             )
         }
 
@@ -399,7 +493,8 @@ class RoseOrchestrator(
         strongAuthConfirmed: Boolean = false,
         preferredCore: CoreAgentId? = null,
         drainSteering: () -> List<String> = { emptyList() },
-        onProgress: (TaskRunStep) -> Unit = {}
+        onProgress: (TaskRunStep) -> Unit = {},
+        onPlanCreated: (TaskPlan) -> Unit = {}
     ): OrchestrationResult {
         val rawDecision = classifyIntent(prompt)
         val decision = if (preferredCore != null && rawDecision.suggestedTool == null) {
@@ -540,7 +635,12 @@ class RoseOrchestrator(
 
         if (outcome != null) {
             if (audit.approved) {
-                reply = "${outcome.outputSummary}\n\n${audit.summary}"
+                reply = com.rose.os.core.communication.RoseResponseComposer.composeToolReply(
+                    toolName = outcome.toolName,
+                    outputSummary = outcome.outputSummary,
+                    audit = audit,
+                    errorCode = outcome.error
+                )
                 registry.updateAgentState(CoreAgentId.ULTRON.nodeId, AgentRuntimeState.DONE, "Verified", 1f)
             } else {
                 val fallbackHint = when (outcome.error) {
@@ -550,7 +650,12 @@ class RoseOrchestrator(
                 }
                 selfImprovement.recordFailure(prompt, outcome.error ?: outcome.outputSummary, fallbackHint)
                 planSteps.add("Recorded lesson for self-improvement: $fallbackHint")
-                reply = "Action not verified: ${outcome.outputSummary}\n\n${audit.summary}\nNext step: $fallbackHint"
+                reply = com.rose.os.core.communication.RoseResponseComposer.composeToolReply(
+                    toolName = outcome.toolName,
+                    outputSummary = outcome.outputSummary,
+                    audit = audit,
+                    errorCode = outcome.error
+                )
                 registry.updateAgentState(CoreAgentId.ULTRON.nodeId, AgentRuntimeState.ERROR, "Audit blocked", 0.3f)
             }
         } else {
@@ -581,7 +686,133 @@ class RoseOrchestrator(
                 }
             }
 
-            if (enableAgenticLoop && decision.handler == CoreAgentId.JARVIS) {
+            val usedModelLabelRef = arrayOfNulls<String>(1)
+            val fallbackUsedRef = booleanArrayOf(false)
+            val taskId = "task-${System.currentTimeMillis()}"
+            var executedPlan: TaskPlan? = null
+            val lowerPrompt = prompt.lowercase()
+            val isComplexMultiStep = (lowerPrompt.contains(" and ") || lowerPrompt.contains(" then ") ||
+                (lowerPrompt.contains("compare") && (lowerPrompt.contains("save") || lowerPrompt.contains("document") || lowerPrompt.contains("organize"))) ||
+                lowerPrompt.split(Regex("\\s+")).size >= 12) &&
+                !lowerPrompt.contains("html") && !lowerPrompt.contains("landing page")
+
+            val canUseDag = enableMultiAgentDag &&
+                isComplexMultiStep &&
+                modelRegistry != null &&
+                messageBus != null &&
+                modelRegistry.resolveCandidates("planner", defaultModelByAccount = defaultModelsProvider()).isNotEmpty()
+
+            if (canUseDag) {
+                val executor = MultiAgentPlanExecutor(
+                    modelRegistry = modelRegistry!!,
+                    messageBus = messageBus!!,
+                    registry = registry,
+                    toolExecutor = toolExecutor,
+                    ultronVerifier = ultronVerifier,
+                    evidenceVerifier = evidenceVerifier,
+                    toolGuard = { toolName ->
+                        val cap = permissionPolicy.capabilityForTool(toolName)
+                        when {
+                            !permissionPolicy.isAllowed(speaker, cap) ->
+                                "Access restricted: ${speaker.displayName} (${speaker.role.label}) lacks permission for ${cap.label} ($toolName)."
+                            permissionPolicy.requiresStrongAuth(cap) && !strongAuthConfirmed ->
+                                "Owner confirmation required before running $toolName (${cap.label})."
+                            else -> null
+                        }
+                    }
+                )
+                onProgress(TaskRunStep("dag-plan", "Planning multi-step execution", TaskStepStatus.RUNNING, "Planner"))
+                val planRes = executor.createPlan(
+                    taskId = taskId,
+                    goal = prompt,
+                    contextHints = sysPrompt.take(2400),
+                    defaultModels = defaultModelsProvider()
+                )
+                val plan = planRes.getOrNull()
+                if (plan != null) {
+                    onPlanCreated(plan)
+                    planSteps.add("Created ${plan.nodes.size}-step execution plan")
+                    val execRes = executor.execute(
+                        initialPlan = plan,
+                        drainSteering = drainSteering,
+                        onProgress = onProgress,
+                        defaultModels = defaultModelsProvider()
+                    )
+                    executedPlan = execRes.plan
+                    onPlanCreated(execRes.plan)
+                    savedFiles.addAll(execRes.savedFiles)
+                    if (execRes.previewHtmlPath != null) previewPath = execRes.previewHtmlPath
+                    finalOutcome = execRes.outcomes.lastOrNull()
+                    audit = UltronAuditResult(
+                        approved = execRes.success,
+                        confidence = if (execRes.success) 0.94f else 0.35f,
+                        findings = if (execRes.success) emptyList() else listOf(execRes.finalSummary),
+                        summary = if (execRes.success) "Verified ${execRes.verifiedCount}/${execRes.plan.nodes.size} steps" else "Stopped before completion"
+                    )
+                    val lastEv = modelRegistry.lastEventForAgent("planner")
+                    usedModelLabelRef[0] = lastEv?.usedTarget
+                    usedProvider = lastEv?.usedTarget?.substringBefore(':')
+                    fallbackUsedRef[0] = messageBus.recentMessages(taskId = taskId).isNotEmpty() && lastEv?.isFallback == true
+                    val composed = RoseResponseComposer.composeUserReply(execRes.finalSummary)
+                    if (execRes.success && canReadPrivateContext) appendHistory(prompt, composed)
+                    reply = composed
+                } else {
+                    // Graceful fallback to standard AgenticToolLoop if planner output wasn't valid DAG JSON
+                    planSteps.add("Planner fell back to direct tool loop")
+                    val loop = AgenticToolLoop(
+                        aiRouter = aiRouter,
+                        toolExecutor = toolExecutor,
+                        registry = registry,
+                        ultronVerifier = ultronVerifier,
+                        maxRounds = 4,
+                        toolGuard = { toolName ->
+                            val cap = permissionPolicy.capabilityForTool(toolName)
+                            when {
+                                !permissionPolicy.isAllowed(speaker, cap) ->
+                                    "Access restricted: ${speaker.displayName} (${speaker.role.label}) lacks permission for ${cap.label} ($toolName)."
+                                permissionPolicy.requiresStrongAuth(cap) && !strongAuthConfirmed ->
+                                    "Strong owner authentication required before running $toolName (${cap.label}). Run it directly via a confirmed command."
+                                else -> null
+                            }
+                        }
+                    )
+                    val loopResult = loop.run(
+                        userPrompt = prompt,
+                        core = decision.handler,
+                        department = decision.department,
+                        systemPrompt = sysPrompt,
+                        history = if (canReadPrivateContext) snapshotHistory(8) else emptyList(),
+                        drainSteering = drainSteering,
+                        onProgress = onProgress
+                    )
+                    usedProvider = loopResult.usedProvider
+                    planSteps.addAll(loopResult.planSteps)
+                    audit = loopResult.lastAudit
+                    finalOutcome = loopResult.toolOutcomes.lastOrNull()
+                    loopResult.toolOutcomes.forEach { out ->
+                        if (out.toolName == "file_write" && out.claimedSuccess) {
+                            out.evidence.firstOrNull { it.kind == "file_path" }?.detail?.let { path ->
+                                savedFiles.add(path)
+                                if (path.endsWith(".html", true) || path.endsWith(".htm", true)) previewPath = path
+                            }
+                        }
+                        if (out.toolName == "preview_html" && out.claimedSuccess) {
+                            out.evidence.firstOrNull { it.kind == "preview_path" }?.detail?.let { previewPath = it }
+                        }
+                    }
+                    reply = if (loopResult.success) {
+                        if (canReadPrivateContext) appendHistory(prompt, loopResult.replyText)
+                        RoseResponseComposer.composeUserReply(loopResult.replyText)
+                    } else {
+                        selfImprovement.recordFailure(
+                            prompt,
+                            loopResult.lastAudit.findings.firstOrNull() ?: "Loop failed",
+                            "Open Studio → AI Brain, paste a free cloud API key, and tap Smart Connect."
+                        )
+                        RoseResponseComposer.composeUserReply(loopResult.replyText)
+                    }
+                }
+            } else if (enableAgenticLoop && decision.handler == CoreAgentId.JARVIS) {
                 val loop = AgenticToolLoop(
                     aiRouter = aiRouter,
                     toolExecutor = toolExecutor,
@@ -628,30 +859,52 @@ class RoseOrchestrator(
 
                 reply = if (loopResult.success) {
                     if (canReadPrivateContext) appendHistory(prompt, loopResult.replyText)
-                    loopResult.replyText
+                    RoseResponseComposer.composeUserReply(loopResult.replyText)
                 } else {
                     selfImprovement.recordFailure(
                         prompt,
                         loopResult.lastAudit.findings.firstOrNull() ?: "Loop failed",
                         "Open Studio → AI Brain, paste a free cloud API key, and tap Smart Connect."
                     )
-                    loopResult.replyText
+                    RoseResponseComposer.composeUserReply(loopResult.replyText)
                 }
             } else {
                 val messages = ((if (canReadPrivateContext) snapshotHistory(8) else emptyList()) + ChatMessage("user", prompt))
+                val specialistId = when {
+                    decision.department.id == "engineering" -> "coder"
+                    decision.department.id == "research" -> "researcher"
+                    decision.department.id == "finance_legal" -> "security"
+                    decision.department.id == "memory_admin" -> "memory_docs"
+                    decision.handler == CoreAgentId.ULTRON -> "verifier"
+                    else -> "automation"
+                }
                 onProgress(
                     TaskRunStep(
                         id = "llm-reply",
-                        label = "${decision.handler.name} thinking...",
+                        label = "ROSE thinking...",
                         status = TaskStepStatus.RUNNING,
                         detail = decision.department.shortName
                     )
                 )
-                val aiResult = aiRouter.complete(messages, systemPrompt = sysPrompt)
+                val aiResult = if (modelRegistry != null &&
+                    modelRegistry.resolveCandidates(specialistId, defaultModelByAccount = defaultModelsProvider()).isNotEmpty()
+                ) {
+                    modelRegistry.completeForAgent(
+                        agentId = specialistId,
+                        messages = messages,
+                        systemPrompt = sysPrompt,
+                        taskId = taskId,
+                        defaultModelByAccount = defaultModelsProvider()
+                    )
+                } else {
+                    aiRouter.complete(messages, systemPrompt = sysPrompt)
+                }
                 usedProvider = aiResult.providerId
+                usedModelLabelRef[0] = aiResult.model?.let { "${aiResult.providerId ?: "cloud"}:$it" } ?: aiResult.providerId
+                fallbackUsedRef[0] = aiResult.fallbackUsed
                 reply = if (aiResult.success) {
                     if (canReadPrivateContext) appendHistory(prompt, aiResult.text)
-                    planSteps.add("AI reasoning complete via ${aiResult.providerId}")
+                    planSteps.add("AI reasoning complete via ${aiResult.providerId}${if (aiResult.fallbackUsed) " (fallback)" else ""}")
                     onProgress(
                         TaskRunStep(
                             id = "llm-reply",
@@ -660,7 +913,7 @@ class RoseOrchestrator(
                             detail = aiResult.model ?: aiResult.providerId.orEmpty()
                         )
                     )
-                    aiResult.text
+                    RoseResponseComposer.composeUserReply(aiResult.text)
                 } else {
                     planSteps.add("AI provider unavailable: ${aiResult.error}")
                     onProgress(
@@ -722,6 +975,40 @@ class RoseOrchestrator(
                 if (audit.approved) "Response reviewed" else "Provider setup needed",
                 1f,
                 fromNodeId = decision.handler.nodeId
+            )
+
+            assignedAgents.forEach { agent ->
+                registry.updateAgentState(
+                    agent.id,
+                    if (audit.approved) AgentRuntimeState.DONE else AgentRuntimeState.ERROR,
+                    if (audit.approved) "Completed" else "Needs rework",
+                    if (audit.approved) 1f else 0.3f,
+                    fromNodeId = CoreAgentId.ULTRON.nodeId
+                )
+            }
+            registry.updateAgentState(
+                CoreAgentId.ROSE.nodeId,
+                AgentRuntimeState.DONE,
+                "Reply ready",
+                progress = 1f,
+                fromNodeId = CoreAgentId.ULTRON.nodeId
+            )
+
+            return OrchestrationResult(
+                routedTo = decision.handler,
+                department = decision.department,
+                activeSubAgents = assignedAgents.map { it.name },
+                replyText = reply,
+                planSteps = planSteps,
+                executionOutcome = finalOutcome,
+                ultronAudit = audit,
+                usedProvider = usedProvider,
+                savedFiles = savedFiles.distinct(),
+                previewHtmlPath = previewPath,
+                traceMessages = messageBus?.recentMessages(limit = 40, taskId = taskId).orEmpty(),
+                taskPlan = executedPlan,
+                usedModelLabel = usedModelLabelRef[0],
+                fallbackUsed = fallbackUsedRef[0]
             )
         }
 
@@ -788,6 +1075,53 @@ class RoseOrchestrator(
             val match = Regex("([a-zA-Z0-9_/-]+\\.html?)", RegexOption.IGNORE_CASE).find(prompt)?.groupValues?.getOrNull(1)
             mapOf("path" to match.orEmpty())
         }
+        "media_control" -> {
+            val lower = prompt.lowercase()
+            val act = when {
+                lower.contains("pause") -> "pause"
+                lower.contains("skip") || lower.contains("next") -> "next"
+                lower.contains("prev") -> "previous"
+                lower.contains("stop") -> "stop"
+                lower.contains("play") || lower.contains("resume") -> "play"
+                else -> "toggle"
+            }
+            mapOf("action" to act)
+        }
+        "volume_set" -> {
+            val lower = prompt.lowercase()
+            val stream = when {
+                lower.contains("ring") -> "ring"
+                lower.contains("alarm") -> "alarm"
+                lower.contains("notif") -> "notification"
+                else -> "media"
+            }
+            val pct = Regex("\\b(\\d{1,3})\\b").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 100) ?: 50
+            mapOf("stream" to stream, "level" to pct.toString())
+        }
+        "brightness_set" -> {
+            val lower = prompt.lowercase()
+            val explicit = Regex("\\b(\\d{1,3})\\b").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val pct = when {
+                explicit != null -> explicit.coerceIn(5, 100)
+                lower.contains("max") || lower.contains("high") -> 90
+                lower.contains("low") || lower.contains("down") -> 25
+                lower.contains("up") -> 75
+                else -> 50
+            }
+            mapOf("level" to pct.toString())
+        }
+        "downloads_search" -> {
+            val cleaned = prompt
+                .replace(Regex("(?i)^.*?(downloads?\\s*(folder)?\\s*(for)?)\\s*"), "")
+                .replace(Regex("(?i)\\b(find|search|list|show|my|in|the|file|files|document|from)\\b"), "")
+                .trim()
+            mapOf("query" to cleaned)
+        }
+        "swipe_screen" -> {
+            val dir = Regex("(?i)\\b(up|down|left|right)\\b").find(prompt)?.groupValues?.getOrNull(1)?.lowercase() ?: "up"
+            mapOf("direction" to dir)
+        }
+        "screen_screenshot" -> mapOf("prompt" to prompt)
         "calculate" -> mapOf("expression" to prompt)
         "termux_run" -> mapOf("command" to prompt.substringAfter(":").trim())
         else -> mapOf("query" to prompt)

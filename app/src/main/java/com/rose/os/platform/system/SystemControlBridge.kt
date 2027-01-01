@@ -125,6 +125,146 @@ class SystemControlBridge(private val context: Context) {
         }
     }
 
+    fun mediaControl(action: String): Result<String> {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            ?: return Result.failure(IllegalStateException("AudioManager unavailable."))
+        val keyCode = when (action.lowercase().trim()) {
+            "play", "resume" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+            "toggle", "play_pause", "playpause" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "skip" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev", "back" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> android.view.KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return Result.failure(IllegalArgumentException("Unsupported media action '$action'. Use play, pause, toggle, next, previous, or stop."))
+        }
+        return runCatching {
+            am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+            "Sent media command: ${action.lowercase()}."
+        }
+    }
+
+    fun setVolume(streamName: String, percent: Int): Result<Int> {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            ?: return Result.failure(IllegalStateException("AudioManager unavailable."))
+        val stream = when (streamName.lowercase().trim()) {
+            "ring", "ringer" -> android.media.AudioManager.STREAM_RING
+            "alarm" -> android.media.AudioManager.STREAM_ALARM
+            "notification", "notif" -> android.media.AudioManager.STREAM_NOTIFICATION
+            else -> android.media.AudioManager.STREAM_MUSIC
+        }
+        val max = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+        val clampedPct = percent.coerceIn(0, 100)
+        val targetIndex = kotlin.math.round((clampedPct / 100.0) * max).toInt().coerceIn(0, max)
+        return runCatching {
+            am.setStreamVolume(stream, targetIndex, 0)
+            val actual = am.getStreamVolume(stream)
+            kotlin.math.round((actual.toDouble() / max) * 100.0).toInt()
+        }
+    }
+
+    fun getVolumePercent(streamName: String): Int {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return -1
+        val stream = when (streamName.lowercase().trim()) {
+            "ring", "ringer" -> android.media.AudioManager.STREAM_RING
+            "alarm" -> android.media.AudioManager.STREAM_ALARM
+            "notification", "notif" -> android.media.AudioManager.STREAM_NOTIFICATION
+            else -> android.media.AudioManager.STREAM_MUSIC
+        }
+        val max = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+        return kotlin.math.round((am.getStreamVolume(stream).toDouble() / max) * 100.0).toInt()
+    }
+
+    fun setBrightness(percent: Int): Result<Int> {
+        if (!Settings.System.canWrite(context)) {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                        android.net.Uri.parse("package:${context.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            return Result.failure(
+                SecurityException("Grant 'Modify system settings' permission for ROSE, then retry brightness.")
+            )
+        }
+        val clamped = percent.coerceIn(5, 100)
+        val value = kotlin.math.round((clamped / 100.0) * 255.0).toInt().coerceIn(10, 255)
+        return runCatching {
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            val actual = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            kotlin.math.round((actual / 255.0) * 100.0).toInt()
+        }
+    }
+
+    fun getBrightnessPercent(): Int = runCatching {
+        val actual = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+        if (actual < 0) -1 else kotlin.math.round((actual / 255.0) * 100.0).toInt()
+    }.getOrDefault(-1)
+
+    fun openBrowser(url: String): Result<String> {
+        val uri = android.net.Uri.parse(url.trim())
+        if (uri.scheme != "https" && uri.scheme != "http") {
+            return Result.failure(IllegalArgumentException("Only http/https URLs can be opened in the browser."))
+        }
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            url.trim()
+        }
+    }
+
+    fun shareText(text: String, title: String = "Share from ROSE"): Result<String> {
+        if (text.isBlank()) return Result.failure(IllegalArgumentException("Nothing to share."))
+        return runCatching {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(sendIntent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(chooser)
+            "Opened Android share sheet."
+        }
+    }
+
+    fun searchDownloads(query: String, limit: Int = 10): Result<List<String>> {
+        return runCatching {
+            val results = mutableListOf<String>()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val projection = arrayOf(
+                    android.provider.MediaStore.Downloads.DISPLAY_NAME,
+                    android.provider.MediaStore.Downloads.SIZE,
+                    android.provider.MediaStore.Downloads.DATE_MODIFIED
+                )
+                val selection = if (query.isNotBlank()) "${android.provider.MediaStore.Downloads.DISPLAY_NAME} LIKE ?" else null
+                val args = if (query.isNotBlank()) arrayOf("%${query.trim()}%") else null
+                context.contentResolver.query(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    args,
+                    "${android.provider.MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    while (c.moveToNext() && results.size < limit) {
+                        val name = c.getString(0).orEmpty()
+                        val sizeKb = (c.getLong(1) / 1024L).coerceAtLeast(1L)
+                        results.add("$name (${sizeKb} KB)")
+                    }
+                }
+            } else {
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dir.listFiles()
+                    ?.filter { it.isFile && (query.isBlank() || it.name.contains(query, ignoreCase = true)) }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.take(limit)
+                    ?.forEach { results.add("${it.name} (${(it.length() / 1024L).coerceAtLeast(1L)} KB)") }
+            }
+            results
+        }
+    }
+
     fun openAccessibilitySettings() = launchSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
     fun openDefaultHomeSettings() = launchSettings(Settings.ACTION_HOME_SETTINGS)
     fun openNotificationListenerSettings() = launchSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)

@@ -6,4 +6,5 @@
     <string name="notification_listener_label">ROSE Notification Awareness</string>
     <string name="voice_channel_name">ROSE Voice Listener</string>
     <string name="security_channel_name">ROSE Security Alerts</string>
+    <string name="qs_tile_label">Ask ROSE</string>
 </resources>

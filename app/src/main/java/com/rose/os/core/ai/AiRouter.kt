@@ -4,8 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -45,7 +43,9 @@ interface HttpTransport {
 
 class UrlConnectionTransport(
     private val connectTimeoutMs: Int = 15_000,
-    private val readTimeoutMs: Int = 45_000
+    private val readTimeoutMs: Int = 45_000,
+    private val maxResponseBytes: Int = 2 * 1024 * 1024,
+    private val userAgent: String = DEFAULT_USER_AGENT
 ) : HttpTransport {
     override suspend fun get(url: String, headers: Map<String, String>): HttpResponse =
         withContext(Dispatchers.IO) {
@@ -54,8 +54,8 @@ class UrlConnectionTransport(
                 conn.requestMethod = "GET"
                 conn.connectTimeout = connectTimeoutMs
                 conn.readTimeout = readTimeoutMs
-                conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                conn.instanceFollowRedirects = false
+                conn.setRequestProperty("User-Agent", userAgent)
                 conn.setRequestProperty("Accept", "application/json")
                 headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
                 readResponse(conn)
@@ -73,9 +73,9 @@ class UrlConnectionTransport(
                 conn.requestMethod = "POST"
                 conn.connectTimeout = connectTimeoutMs
                 conn.readTimeout = readTimeoutMs
-                conn.instanceFollowRedirects = true
+                conn.instanceFollowRedirects = false
                 conn.doOutput = true
-                conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                conn.setRequestProperty("User-Agent", userAgent)
                 conn.setRequestProperty("Accept", "application/json")
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
@@ -94,7 +94,18 @@ class UrlConnectionTransport(
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = if (stream != null) {
-            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+            stream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (total < maxResponseBytes) {
+                    val read = input.read(buf, 0, minOf(buf.size, maxResponseBytes - total))
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    total += read
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         } else {
             ""
         }
@@ -105,7 +116,7 @@ class UrlConnectionTransport(
         value.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ")
 
     companion object {
-        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/5.0"
+        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/9.0"
     }
 }
 
@@ -116,7 +127,10 @@ data class AiCompletionResult(
     val model: String? = null,
     val error: String? = null,
     val httpCode: Int = 0,
-    val latencyMs: Long = 0L
+    val latencyMs: Long = 0L,
+    val fallbackUsed: Boolean = false,
+    val primaryModel: String? = null,
+    val fallbackReason: String? = null
 )
 
 data class AutoConnectResult(
@@ -282,7 +296,9 @@ class AiRouter(
 ) {
     suspend fun complete(
         messages: List<ChatMessage>,
-        systemPrompt: String? = null
+        systemPrompt: String? = null,
+        temperature: Float? = null,
+        maxOutputTokens: Int? = null
     ): AiCompletionResult {
         val eligible = configs
             .map {
@@ -292,7 +308,7 @@ class AiRouter(
                     model = AiSanitizer.cleanModelId(it.model)
                 )
             }
-            .filter { it.enabled && it.apiKey.isNotBlank() && it.baseUrl.startsWith("http") }
+            .filter { it.enabled && it.apiKey.isNotBlank() && isAllowedEndpointUrl(it.baseUrl) }
             .sortedWith(
                 compareByDescending<AiProviderConfig> { it.id == preferredProviderId }
                     .thenBy { it.priority }
@@ -306,21 +322,34 @@ class AiRouter(
             )
         }
 
+        val primaryLabel = eligible.firstOrNull()?.let { "${it.id}:${it.model}" }
         val errors = mutableListOf<String>()
-        for (provider in eligible) {
+        var firstFailureReason: String? = null
+        var lastHttpCode = 0
+        for ((pIdx, provider) in eligible.withIndex()) {
             val modelCandidates = (listOf(provider.model) + provider.fallbackModels)
                 .map { AiSanitizer.cleanModelId(it) }
                 .filter { it.isNotBlank() }
                 .distinct()
 
-            for (modelId in modelCandidates) {
+            for ((mIdx, modelId) in modelCandidates.withIndex()) {
                 val attempt = provider.copy(model = modelId)
                 val response = when (attempt.type) {
-                    AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(attempt, messages, systemPrompt)
-                    AiProviderType.GEMINI_REST -> callGemini(attempt, messages, systemPrompt)
+                    AiProviderType.OPENAI_COMPATIBLE -> callOpenAiCompatible(attempt, messages, systemPrompt, temperature, maxOutputTokens)
+                    AiProviderType.GEMINI_REST -> callGemini(attempt, messages, systemPrompt, temperature, maxOutputTokens)
                 }
-                if (response.success) return response
-                errors.add("${provider.displayName} [$modelId]: ${response.error}")
+                if (response.success) {
+                    val isFallback = pIdx > 0 || mIdx > 0
+                    return response.copy(
+                        fallbackUsed = isFallback,
+                        primaryModel = primaryLabel,
+                        fallbackReason = if (isFallback) firstFailureReason else null
+                    )
+                }
+                lastHttpCode = response.httpCode
+                val errText = "${provider.displayName} [$modelId]: ${response.error}"
+                if (firstFailureReason == null) firstFailureReason = response.error
+                errors.add(errText)
                 // Only try fallback models on model-specific/overload errors, not bad auth keys
                 if (response.httpCode == 401 || response.httpCode == 403) break
             }
@@ -329,8 +358,19 @@ class AiRouter(
         return AiCompletionResult(
             success = false,
             text = "Could not connect to any configured AI model.\n\n" + errors.joinToString("\n• ", prefix = "• "),
-            error = "ALL_PROVIDERS_FAILED"
+            error = "ALL_PROVIDERS_FAILED",
+            httpCode = lastHttpCode,
+            primaryModel = primaryLabel,
+            fallbackReason = firstFailureReason
         )
+    }
+
+    private fun isAllowedEndpointUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        if (lower.startsWith("https://")) return true
+        return lower.startsWith("http://localhost") ||
+            lower.startsWith("http://127.0.0.1") ||
+            lower.startsWith("http://10.0.2.2")
     }
 
     suspend fun analyzeImage(
@@ -346,7 +386,7 @@ class AiRouter(
                     model = AiSanitizer.cleanModelId(it.model)
                 )
             }
-            .filter { it.enabled && it.apiKey.isNotBlank() && it.baseUrl.startsWith("http") }
+            .filter { it.enabled && it.apiKey.isNotBlank() && isAllowedEndpointUrl(it.baseUrl) }
             .sortedWith(
                 compareByDescending<AiProviderConfig> { it.id == preferredProviderId }
                     .thenByDescending { it.type == AiProviderType.GEMINI_REST }
@@ -376,6 +416,7 @@ class AiRouter(
                     else -> 0
                 }
             }
+            var lastHttpCode = 0
             for (modelId in ordered) {
                 val attempt = provider.copy(model = modelId)
                 val res = when (attempt.type) {
@@ -383,8 +424,17 @@ class AiRouter(
                     AiProviderType.OPENAI_COMPATIBLE -> callOpenAiVision(attempt, prompt, base64Jpeg, mimeType)
                 }
                 if (res.success) return res
+                lastHttpCode = res.httpCode
                 errors.add("${provider.displayName} [$modelId]: ${res.error}")
                 if (res.httpCode == 401 || res.httpCode == 403) break
+            }
+            if (eligible.size == 1) {
+                return AiCompletionResult(
+                    success = false,
+                    text = "Vision analysis failed across configured models.\n\n" + errors.joinToString("\n• ", prefix = "• "),
+                    error = "VISION_FAILED",
+                    httpCode = lastHttpCode
+                )
             }
         }
         return AiCompletionResult(
@@ -639,7 +689,10 @@ class AiRouter(
     private suspend fun callOpenAiCompatible(
         provider: AiProviderConfig,
         messages: List<ChatMessage>,
-        systemPrompt: String?
+        systemPrompt: String?,
+        temperature: Float? = null,
+        maxOutputTokens: Int? = null,
+        omitTemperature: Boolean = false
     ): AiCompletionResult {
         val msgArray = JSONArray()
         if (!systemPrompt.isNullOrBlank()) {
@@ -648,11 +701,16 @@ class AiRouter(
         messages.forEach { msg ->
             msgArray.put(JSONObject().put("role", msg.role).put("content", msg.content))
         }
-        val payload = JSONObject()
+        val payloadObj = JSONObject()
             .put("model", provider.model)
             .put("messages", msgArray)
-            .put("temperature", 0.5)
-            .toString()
+        if (!omitTemperature) {
+            payloadObj.put("temperature", (temperature ?: 0.5f).toDouble())
+        }
+        if (maxOutputTokens != null && maxOutputTokens > 0) {
+            payloadObj.put("max_tokens", maxOutputTokens)
+        }
+        val payload = payloadObj.toString()
 
         val headers = mutableMapOf(
             "User-Agent" to UrlConnectionTransport.DEFAULT_USER_AGENT,
@@ -668,6 +726,10 @@ class AiRouter(
         val start = System.currentTimeMillis()
         val res = transport.postJson(url, headers, payload)
         val latency = System.currentTimeMillis() - start
+
+        if (res.code == 400 && !omitTemperature && res.body.contains("temperature", ignoreCase = true)) {
+            return callOpenAiCompatible(provider, messages, systemPrompt, temperature, maxOutputTokens, omitTemperature = true)
+        }
 
         if (res.code !in 200..299) {
             return AiCompletionResult(
@@ -710,15 +772,34 @@ class AiRouter(
     private suspend fun callGemini(
         provider: AiProviderConfig,
         messages: List<ChatMessage>,
-        systemPrompt: String?
+        systemPrompt: String?,
+        temperature: Float? = null,
+        maxOutputTokens: Int? = null
     ): AiCompletionResult {
+        // Normalize message sequence so consecutive same-role messages are merged and sequence starts with "user"
+        val normalized = mutableListOf<Pair<String, String>>()
+        for (msg in messages) {
+            val role = if (msg.role == "assistant" || msg.role == "model") "model" else "user"
+            val text = msg.content
+            if (text.isBlank()) continue
+            if (normalized.isNotEmpty() && normalized.last().first == role) {
+                val prev = normalized.removeAt(normalized.lastIndex)
+                normalized.add(role to "${prev.second}\n\n$text")
+            } else {
+                normalized.add(role to text)
+            }
+        }
+        if (normalized.isEmpty()) normalized.add("user" to "Hello")
+        if (normalized.first().first == "model") {
+            normalized.add(0, "user" to "(Continuing conversation)")
+        }
+
         val contents = JSONArray()
-        messages.forEach { msg ->
-            val role = if (msg.role == "assistant") "model" else "user"
+        normalized.forEach { (role, text) ->
             contents.put(
                 JSONObject()
                     .put("role", role)
-                    .put("parts", JSONArray().put(JSONObject().put("text", msg.content)))
+                    .put("parts", JSONArray().put(JSONObject().put("text", text)))
             )
         }
         val body = JSONObject().put("contents", contents)
@@ -727,6 +808,12 @@ class AiRouter(
                 "systemInstruction",
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
             )
+        }
+        if (temperature != null || (maxOutputTokens != null && maxOutputTokens > 0)) {
+            val genCfg = JSONObject()
+            if (temperature != null) genCfg.put("temperature", temperature.toDouble())
+            if (maxOutputTokens != null && maxOutputTokens > 0) genCfg.put("maxOutputTokens", maxOutputTokens)
+            body.put("generationConfig", genCfg)
         }
 
         val cleanModel = AiSanitizer.cleanModelId(provider.model)

@@ -92,7 +92,10 @@ import com.rose.os.ui.screens.HomeLauncherScreen
 import com.rose.os.ui.screens.MarketplaceScreen
 import com.rose.os.ui.screens.SetupAndVisionScreen
 import com.rose.os.ui.screens.UiChatEntry
-import com.rose.os.ui.screens.VirtualOfficeScreen
+import com.rose.os.ui.screens.office.OfficeScreen
+import com.rose.os.ui.RoseMainViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.rose.os.core.communication.RoseResponseComposer
 import com.rose.os.ui.theme.LocalReducedMotion
 import com.rose.os.ui.theme.RoseColors
 import com.rose.os.ui.theme.RoseMotion
@@ -112,8 +115,8 @@ private enum class RoseNav(val label: String, val icon: ImageVector) {
 }
 
 private enum class WorldSubTab(val label: String) {
-    OFFICE("2D Office"),
-    GALAXY("Neural Galaxy"),
+    OFFICE("Office"),
+    GALAXY("Topology"),
     MARKET("Marketplace")
 }
 
@@ -203,10 +206,12 @@ private fun RoseOsShell(
     val termuxResult by TermuxResultReceiver.lastResult.collectAsState()
     val isGuestLocked by app.isGuestLocked.collectAsState()
 
+    val vm: RoseMainViewModel = viewModel()
+    val activePlan by vm.activePlan.collectAsState()
     var currentNav by remember { mutableStateOf(RoseNav.HOME) }
     var worldTab by remember { mutableStateOf(WorldSubTab.OFFICE) }
     var selectedCore by remember { mutableStateOf(CoreAgentId.ROSE) }
-    var speakReplies by remember { mutableStateOf(app.vault.getString("speak_replies", "false") == "true") }
+    var speakReplies by remember { mutableStateOf(app.vault.getString("speak_replies", "true") != "false") }
 
     var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
     var workspaceFiles by remember { mutableStateOf<List<WorkspaceFileInfo>>(emptyList()) }
@@ -215,7 +220,7 @@ private fun RoseOsShell(
     var lastSeenTermuxMs by remember { mutableLongStateOf(0L) }
 
     var activeUser by remember {
-        mutableStateOf(UserProfile("owner-raza", "Raza", AccessLevel.OWNER))
+        mutableStateOf(app.activeOwnerProfile())
     }
     val effectiveUser = if (isGuestLocked) app.restrictedGuestProfile() else activeUser
 
@@ -349,8 +354,21 @@ private fun RoseOsShell(
 
         if (forcedCore != null) selectedCore = forcedCore
         val userTitle = effectiveUser.displayName.uppercase()
-        chatEntries.add(UiChatEntry(nextId++, true, selectedCore, userTitle, text))
-        scope.launch(Dispatchers.IO) { app.db.saveChatMessage(true, selectedCore.name, userTitle, text, null, emptyList()) }
+        val guestSnapshot = isGuestLocked
+        val ownerIdSnapshot = effectiveUser.id
+        chatEntries.add(UiChatEntry(nextId++, true, CoreAgentId.ROSE, userTitle, text))
+        scope.launch(Dispatchers.IO) {
+            app.db.saveChatMessage(
+                fromUser = true,
+                agentName = "ROSE",
+                title = userTitle,
+                body = text,
+                badge = null,
+                planSteps = emptyList(),
+                isGuest = guestSnapshot,
+                sessionOwnerId = ownerIdSnapshot
+            )
+        }
 
         currentNav = RoseNav.TALK
         steeringInbox.clear()
@@ -389,6 +407,9 @@ private fun RoseOsShell(
                         val existingIdx = updatedSteps.indexOfFirst { it.id == step.id }
                         if (existingIdx >= 0) updatedSteps[existingIdx] = step else updatedSteps.add(step)
                         activeTask = cur.copy(steps = updatedSteps, phase = step.label)
+                    },
+                    onPlanCreated = { plan ->
+                        vm.setActivePlan(plan)
                     }
                 )
                 selectedCore = result.routedTo
@@ -398,44 +419,50 @@ private fun RoseOsShell(
                 if (result.savedFiles.isNotEmpty()) {
                     app.notifyWorkspaceChanged()
                 }
-                val title = "${result.routedTo.name} · ${result.department.shortName.uppercase()}"
+                val cleanBody = RoseResponseComposer.composeUserReply(result.replyText)
                 val badge = when {
                     result.needsConfirmation -> "AUTH"
-                    result.ultronAudit.approved -> "ULTRON OK"
+                    result.fallbackUsed -> "FALLBACK"
+                    result.ultronAudit.approved -> "VERIFIED"
                     else -> "CHECK"
                 }
                 chatEntries.add(
                     UiChatEntry(
                         id = nextId++,
                         fromUser = false,
-                        agentId = result.routedTo,
-                        title = title,
-                        text = result.replyText,
+                        agentId = CoreAgentId.ROSE,
+                        title = "ROSE",
+                        text = cleanBody,
                         badge = badge,
                         planSteps = result.planSteps,
+                        traceMessages = result.traceMessages,
                         animateTyping = true,
                         savedFiles = result.savedFiles,
                         previewHtmlPath = result.previewHtmlPath,
-                        pendingConfirmPrompt = result.pendingPrompt
+                        pendingConfirmPrompt = result.pendingPrompt,
+                        usedModelLabel = result.usedModelLabel,
+                        fallbackUsed = result.fallbackUsed
                     )
                 )
                 withContext(Dispatchers.IO) {
                     app.db.saveChatMessage(
                         fromUser = false,
-                        agentName = result.routedTo.name,
-                        title = title,
-                        body = result.replyText,
+                        agentName = "ROSE",
+                        title = "ROSE",
+                        body = cleanBody,
                         badge = badge,
                         planSteps = result.planSteps,
                         savedFiles = result.savedFiles,
-                        previewHtmlPath = result.previewHtmlPath
+                        previewHtmlPath = result.previewHtmlPath,
+                        isGuest = guestSnapshot,
+                        sessionOwnerId = ownerIdSnapshot
                     )
                 }
                 if (fromVoice) {
-                    app.onWakeReplyListener?.invoke(result.routedTo, result.replyText)
+                    app.onWakeReplyListener?.invoke(CoreAgentId.ROSE, cleanBody)
                 }
-                if (speakReplies || fromVoice) {
-                    app.voiceEngine.speak(result.replyText)
+                if (speakReplies) {
+                    app.voiceEngine.speak(cleanBody)
                 }
             } catch (_: CancellationException) {
                 // Already handled cleanly in stopActiveTask()
@@ -457,19 +484,18 @@ private fun RoseOsShell(
             if (res.stdout.isBlank() && res.stderr.isBlank()) appendLine("(no output returned)")
         }.trim()
         val badge = if (res.exitCode == 0) "EXIT 0" else "EXIT ${res.exitCode}"
-        val agent = if (res.exitCode == 0) CoreAgentId.FRIDAY else CoreAgentId.ULTRON
         chatEntries.add(
             UiChatEntry(
                 id = nextId++,
                 fromUser = false,
-                agentId = agent,
+                agentId = CoreAgentId.ROSE,
                 title = "TERMUX RESULT",
                 text = body,
                 badge = badge
             )
         )
         withContext(Dispatchers.IO) {
-            app.db.saveChatMessage(false, agent.name, "TERMUX RESULT", body, badge, emptyList())
+            app.db.saveChatMessage(false, "ROSE", "TERMUX RESULT", body, badge, emptyList(), isGuest = isGuestLocked, sessionOwnerId = effectiveUser.id)
         }
     }
 
@@ -487,11 +513,11 @@ private fun RoseOsShell(
     }
 
     LaunchedEffect(Unit) {
-        val loadedUser = withContext(Dispatchers.IO) { runCatching { app.db.listUsers().firstOrNull() }.getOrNull() }
+        val loadedUser = withContext(Dispatchers.IO) { runCatching { app.activeOwnerProfile() }.getOrNull() }
         val loadedApps = withContext(Dispatchers.IO) { app.appLauncher.loadInstalledApps() }
         val bat = withContext(Dispatchers.IO) { app.systemBridge.batteryPercent() }
         val free = withContext(Dispatchers.IO) { app.systemBridge.freeStorageGb() }
-        val savedChat = withContext(Dispatchers.IO) { runCatching { app.db.listChatMessages(40) }.getOrDefault(emptyList()) }
+        val savedChat = withContext(Dispatchers.IO) { runCatching { app.db.listChatMessages(40, includeGuest = false) }.getOrDefault(emptyList()) }
 
         if (loadedUser != null) activeUser = loadedUser
         installedApps = loadedApps
@@ -503,8 +529,8 @@ private fun RoseOsShell(
                     UiChatEntry(
                         id = m.id,
                         fromUser = m.fromUser,
-                        agentId = runCatching { CoreAgentId.valueOf(m.agentName) }.getOrDefault(CoreAgentId.ROSE),
-                        title = m.title,
+                        agentId = CoreAgentId.ROSE,
+                        title = if (m.fromUser) m.title else "ROSE",
                         text = m.body,
                         badge = m.badge,
                         planSteps = m.planSteps,
@@ -527,8 +553,8 @@ private fun RoseOsShell(
                     id = 1L,
                     fromUser = false,
                     agentId = CoreAgentId.ROSE,
-                    title = "ROSE OS · NOVA v8.0",
-                    text = "Welcome back, **$welcomeName**. **NOVA v8.0** is live with the **Obsidian Nebula** design system:\n- Rich **Markdown** replies & copyable code blocks\n- **Mission Control** live task timeline & steering\n- **Blueprint Office v2** with core command bridge (`ROSE`, `JARVIS`, `FRIDAY`, `ULTRON`)\n- **Studio Diagnostics** checklist for Accessibility, TTS, Wake Mic, Camera & Termux\n- **Adaptive Phone/Tablet** navigation & reduced-motion support",
+                    title = "ROSE OS · HELIX v9.0",
+                    text = "Welcome back, **$welcomeName**. **Helix v9.0** is online:\n- **Single-voice ROSE** interface with collapsible behind-the-scenes agent traces\n- **Per-agent model routing** & recorded fallbacks in Studio → AI Brain\n- **Multi-step DAG planner** with live Office Tasks & independent verification\n- **Silent standby wake** (zero repeating beeps), **Floating Overlay Orb**, and **Quick Settings tile**\n- **Operations Workspace** & **Real-Telemetry Topology** under World",
                     badge = "ONLINE",
                     animateTyping = true
                 )
@@ -677,8 +703,7 @@ private fun RoseOsShell(
                                     speakReplies = speakReplies,
                                     onToggleSpeak = {
                                         speakReplies = !speakReplies
-                                        app.vault.putString("speak_replies", speakReplies.toString())
-                                        if (!speakReplies) app.voiceEngine.stopSpeaking()
+                                        app.setSpeakRepliesEnabled(speakReplies)
                                     },
                                     onToggleWakeService = onToggleVoiceService,
                                     onClearChat = {
@@ -777,20 +802,51 @@ private fun RoseOsShell(
                                     Spacer(Modifier.height(10.dp))
                                     Box(modifier = Modifier.weight(1f)) {
                                         when (worldTab) {
-                                            WorldSubTab.OFFICE -> VirtualOfficeScreen(
-                                                registry = app.registry,
+                                            WorldSubTab.OFFICE -> OfficeScreen(
+                                                app = app,
+                                                activePlan = activePlan,
+                                                workspaceFiles = workspaceFiles,
+                                                isBusy = isBusy,
+                                                isGuestLocked = isGuestLocked,
+                                                onCancelTask = { stopActiveTask(announce = true) },
+                                                onOpenStudioModels = { currentNav = RoseNav.STUDIO },
+                                                onPreviewFile = { openPreviewForPath(it) },
+                                                onExportFile = { path ->
+                                                    scope.launch {
+                                                        val res = withContext(Dispatchers.IO) { app.workspaceStore.exportToDownloads(path) }
+                                                        chatEntries.add(
+                                                            UiChatEntry(
+                                                                id = nextId++,
+                                                                fromUser = false,
+                                                                agentId = CoreAgentId.ROSE,
+                                                                title = "ROSE",
+                                                                text = res.fold(
+                                                                    onSuccess = { "Exported to $it." },
+                                                                    onFailure = { "Export failed: ${it.message}" }
+                                                                ),
+                                                                badge = if (res.isSuccess) "VERIFIED" else "CHECK"
+                                                            )
+                                                        )
+                                                    }
+                                                },
                                                 onDispatchDeptTask = { dept ->
-                                                    handlePrompt("Ask ${dept.name} to share a quick status and top 3 ideas for ROSE", forcedCore = dept.primaryCore)
+                                                    handlePrompt("Share a concise status and top 3 practical ideas for ${dept.name}", forcedCore = dept.primaryCore)
                                                 }
                                             )
-                                            WorldSubTab.GALAXY -> GalaxyStructureScreen(registry = app.registry)
+                                            WorldSubTab.GALAXY -> GalaxyStructureScreen(
+                                                registry = app.registry,
+                                                messageBus = app.messageBus,
+                                                modelRegistry = app.modelRegistry,
+                                                onOpenStudioModels = { currentNav = RoseNav.STUDIO }
+                                            )
                                             WorldSubTab.MARKET -> MarketplaceScreen(
                                                 marketplace = app.marketplace,
                                                 githubClient = app.githubClient,
                                                 mcpClient = app.mcpClient,
                                                 onPersist = { scope.launch(Dispatchers.IO) { app.persistMarketplace() } },
                                                 onPersistSnapshots = { scope.launch(Dispatchers.IO) { app.persistMarketplaceSnapshots() } },
-                                                onDeleteEntry = { id -> scope.launch(Dispatchers.IO) { app.db.deleteExtension(id) } }
+                                                onDeleteEntry = { id -> scope.launch(Dispatchers.IO) { app.db.deleteExtension(id) } },
+                                                onRequestBiometric = onRequestBiometric
                                             )
                                         }
                                     }

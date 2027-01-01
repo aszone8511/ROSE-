@@ -47,19 +47,28 @@ class PermissionPolicy {
             capability == RoseCapability.SECURITY_SETTINGS
     }
 
-    fun capabilityForTool(toolName: String): RoseCapability = when (toolName.trim().lowercase()) {
-        "open_app" -> RoseCapability.OPEN_APPS
-        "read_screen", "tap_element", "scroll_screen", "scroll_back", "type_text", "press_back", "press_home" ->
-            RoseCapability.SCREEN_CONTROL
-        "file_write", "file_read", "file_list", "preview_html",
-        "notifications_read", "clipboard_read", "clipboard_write",
-        "remember_fact", "recall_memory", "learned_apps" -> RoseCapability.SYSTEM_FILES
-        "github_search" -> RoseCapability.WEB_RESEARCH
+    fun isKnownTool(toolName: String): Boolean = capabilityForToolOrNull(toolName) != null
+
+    fun capabilityForToolOrNull(toolName: String): RoseCapability? = when (toolName.trim().lowercase()) {
+        "open_app", "browser_open" -> RoseCapability.OPEN_APPS
+        "read_screen", "tap_element", "scroll_screen", "scroll_back", "type_text",
+        "press_back", "press_home", "swipe_screen" -> RoseCapability.SCREEN_CONTROL
+        "file_write", "file_read", "file_list", "file_mkdir", "file_move", "downloads_search",
+        "preview_html", "share_content", "notifications_read", "clipboard_read", "clipboard_write",
+        "remember_fact", "recall_memory", "learned_apps", "media_control", "volume_set", "brightness_set",
+        "audit_integrations" -> RoseCapability.SYSTEM_FILES
+        "file_delete" -> RoseCapability.SELF_EDIT_CODE
+        "github_search", "web_fetch", "mcp_call" -> RoseCapability.WEB_RESEARCH
         "create_skill" -> RoseCapability.INSTALL_EXTERNAL_TOOL
         "termux_run" -> RoseCapability.SELF_EDIT_CODE
-        "camera_vision" -> RoseCapability.CAMERA_VISION
-        else -> RoseCapability.CHAT
+        "camera_vision", "screen_screenshot" -> RoseCapability.CAMERA_VISION
+        "device_status", "time_date", "calculate", "help", "proactive_brief" -> RoseCapability.CHAT
+        else -> null
     }
+
+    /** Fails closed to SECURITY_SETTINGS for any unknown/future tool name. */
+    fun capabilityForTool(toolName: String): RoseCapability =
+        capabilityForToolOrNull(toolName) ?: RoseCapability.SECURITY_SETTINGS
 
     fun stylePromptFor(user: UserProfile): String {
         return when (user.role) {
@@ -128,8 +137,14 @@ data class ResponseDecision(
 class SelectiveResponseGate(
     private val wakeWord: String = "rose"
 ) {
-    private val agentNames = listOf(wakeWord.lowercase(), "jarvis", "friday", "ultron")
+    private val agentNames = listOf(wakeWord.lowercase(), "jarvis", "friday", "ultron").distinct()
     private val stopWords = setOf("stop", "cancel", "abort", "quiet", "shut up", "pause", "nevermind", "never mind")
+
+    // Anchor wake phrase at start of utterance (or after sentence break) to avoid mid-sentence false triggers
+    // such as "I bought a rose today" or "the exam is on Friday".
+    private val wakePrefixRegex = Regex(
+        "(?i)^(?:(?:hey|ok|okay|hi|yo)[,\\s]+)?(${agentNames.joinToString("|") { Regex.escape(it) }})\\b[,:\\s-]*(.*)$"
+    )
 
     fun shouldRespond(transcript: String, ambientActive: Boolean): ResponseDecision {
         val rawTrimmed = transcript.trim()
@@ -137,14 +152,10 @@ class SelectiveResponseGate(
         if (clean.isBlank()) {
             return ResponseDecision(false, "Empty audio transcript")
         }
-        val addressed = agentNames.firstOrNull { name ->
-            Regex("\\b${Regex.escape(name)}\\b").containsMatchIn(clean)
-        }
-        if (addressed != null) {
-            val stripped = rawTrimmed
-                .replace(Regex("(?i)^(?:hey|ok|okay|hi|yo)?\\s*${Regex.escape(addressed)}\\b[,:\\s-]*"), "")
-                .trim()
-            val cmd = stripped.ifBlank { "" }
+        val match = wakePrefixRegex.find(rawTrimmed)
+        if (match != null) {
+            val addressed = match.groupValues[1].lowercase()
+            val cmd = match.groupValues[2].trim()
             val isStop = cmd.lowercase().trimEnd('.', '!', '?') in stopWords
             return ResponseDecision(
                 shouldRespond = true,

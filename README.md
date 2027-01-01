@@ -1,31 +1,30 @@
-# ROSE OS — NOVA Edition (`v8.0.0-nova1`)
+# ROSE OS — Helix Edition (`v9.0.0-helix1`)
 
-**Project ROSE** is a free, open-source, phone-first Android AI assistant, **circular home screen launcher**, and **biometric lock screen overlay** — built with **Kotlin + Jetpack Compose + Material 3** (`minSdk 26`, `targetSdk 35`) and **zero paid dependencies**.
-
----
-
-## What's New in `v8.0.0-nova1` (NOVA Edition)
-
-### Obsidian Nebula Design System, Motion Architecture & Studio Diagnostics
-- **Obsidian Nebula Design System ([`RoseTheme.kt`](app/src/main/java/com/rose/os/ui/theme/RoseTheme.kt) & [`RoseDesignSystem.kt`](app/src/main/java/com/rose/os/ui/components/RoseDesignSystem.kt))**: Unified layered OLED palette, tabular-numeral `Typography`, `Shapes`, `RoseSpacing`, `RoseRadii`, `RoseMotion` easing/spring curves, and reusable `RoseActionButton`, `RoseChip`, `RoseSegmentedBar`, `RoseSectionHeader`, `RoseKpiTile`, `RoseEmptyState`, `RoseCollapsibleCard`, and `RoseMarkdownText` components.
-- **Reduced Motion & Performance**: Detects Android's `ANIMATOR_DURATION_SCALE` via `LocalReducedMotion` across the particle backdrop, orb reactor, lock screen, status badges, waveform, virtual office, and 3D galaxy; pre-allocated float coordinate buffers eliminate per-frame particle list allocations in `SciFiBackdrop`.
-- **Adaptive Phone & Tablet Shell**: Floating frosted bottom dock on phones (`< 600dp`) and an obsidian **Navigation Rail** on tablets/foldables/landscape (`>= 600dp`), with live task indicator dot, haptics, and `AnimatedContent` transitions.
-- **Home Launcher & Lock Screen**: Calibrated orbital guide ring with spring scale+alpha app bloom, press-scale micro-interactions, adaptive full-grid app drawer with search clear + empty state, unlimited incremental icon loading, and an Obsidian Nebula biometric lock screen + refined adaptive launcher icon.
-- **Talk Workspace (Markdown + Mission Control)**: Styled zero-dependency Markdown renderer (`**bold**`, `*italic*`, `` `code` ``, headings, bullets, copyable fenced code blocks), message copy buttons, starter hero empty state, formatted file sizes (`RoseFormatters`), and a **Mission Control** live task timeline (`1s` timer, step completion counter, status nodes, quick-steer chips).
-- **Blueprint Office v2, Neural Galaxy v2 & Marketplace v2**: Real **Core Command Bridge** hub routing (`ROSE`, `FRIDAY`, `JARVIS`, `ULTRON`) inside the blueprint canvas, balanced dot spacing for 100 specialists, live signal feed + KPI strip, and tablet side-by-side split view; Neural Galaxy v2 with Reset View & KPI tiles; Marketplace v2 with Library search, ALL 7 `ExtensionKind` filters, KPI strip, expandable audit cards, and selectable snapshot rollback dialog.
-- **Modular Control Studio + On-Device Diagnostics Checklist**: Refactored the 1,074-line `SetupAndVisionScreen` monolith into 4 focused tabs (`StudioAiTab`, `StudioPhoneTab`, `StudioVoiceTab`, `StudioMemoryTab`) with expandable AI provider accordions, collapsible Memory/Backup/Termux sections, and a live **On-Device Diagnostics Checklist** (real Accessibility snapshot, TTS audio test, Wake Mic/Overlay toggle, and Termux `RUN_COMMAND` ping).
-- **Browser-Chrome HTML Preview**: Vector icons, `Live` / `Source` and `Mobile` / `1024px` segmented switches, line-numbered code viewer, and expandable multi-entry JS Console drawer.
+**Project ROSE** is a free, open-source, phone-first Android AI assistant, **circular home screen launcher**, and **biometric lock screen overlay** — built with **Kotlin + Jetpack Compose + Material 3** (`minSdk 26`, `targetSdk 35`), **zero paid dependencies**, and **free cloud AI APIs only** (zero Ollama presets).
 
 ---
 
-## Core Capabilities (Preserved from `v7.0` AEGIS, `v6.0` SENTINEL, `v5.0` FORGE & `v4.0` APEX)
-- **Centralized Guest Lock & Tool Permission Policy** (`PermissionPolicy.capabilityForTool`), isolated Guest Mode chat feed, per-guest capability toggle chips, Android SAF `Save File…`/`Load File…` no-secret backups, canonical workspace path checks, `scroll_back`, and MCP `SecurityAuditor`.
-- **Real Biometric Approval Gate, Live Termux Streaming + Diff/Revert, Grounded Memory, HTTPS-Only Network Policy & CameraX Rotation Fix**.
-- **Hands-Free Cross-App Wake-Word Voice** (`Hey Rose`, `Hey Jarvis`, `Hey Friday`, `Hey Ultron`) with 15s follow-up window, core-colored floating overlay pill, and persistent notification Pause/Stop controls.
-- **Cloud AI Connection (Zero Ollama)**: 1-tap **Smart Connect** for **OpenRouter** (`openrouter/free`), **Google Gemini** (`gemini-helium`), **Groq** (`openai/gpt-oss-120b`), **NVIDIA NIM**, and **Custom OpenAI-compatible** APIs.
+## What's New in `v9.0.0-helix1` (Helix Edition)
+
+- **Single-Voice ROSE Interface**: Unified Talk screen under **ROSE** with a collapsible **"Behind the scenes"** trace drawer. Internal agent chatter is stripped before display and TTS, and `speak_replies` is respected consistently in foreground and background.
+- **Independent Per-Agent Model Routing (`Studio → AI Brain`)**: Assign separate free providers, models, fallback targets, temperatures, and context budgets across 8 specialist runners (`planner`, `researcher`, `coder`, `automation`, `vision`, `memory_docs`, `security`, `verifier`). Raw API keys stay strictly inside `SecureKeyVault` via opaque `VaultKeyRef` aliases, and every fallback is recorded.
+- **Multi-Step Autonomous DAG Planner**: Breaks complex natural-language requests into dependency-ordered steps with cycle rejection, live steering, tool permission guards, retries, and independent evidence verification (disk existence/location, foreground app, volume/brightness readback).
+- **Silent Standby Wake Engine (No More Repeating Beeps)**: Removed the ~1 Hz `SpeechRecognizer` standby loop. Default Mode A stays completely silent using the **Floating Overlay Orb**, **Ask ROSE Quick Settings tile**, or **Notification Ask action**, with an optional chime toggle (**default `OFF`**) and a pluggable Mode B `OfflineKeywordSpotter` hook.
+- **Cross-App Floating Overlay Orb**: Draggable `48dp` glowing orb over Chrome, WhatsApp, and YouTube expanding into a compact sheet with **Speak**, **Screen**, **Vision** (API 30+ on-demand screenshot analysis), **Stop**, and inline text input.
+- **Enterprise Operations Workspace (`Office`)**: 4 real-telemetry tabs (**Pulse**, **Docs**, **Tasks**, **Roster**) with folder creation, file move/preview/export, live DAG progress, and real `AgentMessage` logs (removed `"Demo Flow"`).
+- **Real-Telemetry Intelligence Topology (`Topology`)**: Static layered architectural map by default showing genuine age-decayed directional `AgentMessage` edges and a tap-to-inspect drawer (optional `3D Orbit` mode OFF by default).
+- **Security & Privacy Hardening**: Fail-closed tool permissions, SQLite v4 Guest chat isolation (auto-purged on Owner unlock), `BiometricPrompt` gate for `HIGH`-risk Marketplace activations, opt-in Accessibility passive learning (default `OFF`) + banking/UPI/password blocklist, `SecretScrubber`, `ExternalUrlGuard`, `requestId`-correlated Termux results, and zero-dependency Doze-aware local maintenance (`RoseMaintenanceJobService`).
+
+---
+
+## Documentation
+- **[docs/BEGINNER_GUIDE.md](docs/BEGINNER_GUIDE.md)** — 2-minute phone setup guide
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** — Helix v9.0 system architecture
+- **[SECURITY.md](SECURITY.md)** — Security & privacy model
+- **[TESTING.md](TESTING.md)** — Automated verification vs. on-device checklist
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history
 
 ---
 
 ## Direct APK Download (No Laptop, No Unzip!)
-
-Download **`ROSE-OS-latest.apk`** directly from [GitHub Releases](https://github.com/aszone8511/ROSE-/releases/latest) and read **[docs/BEGINNER_GUIDE.md](docs/BEGINNER_GUIDE.md)** for the 2-minute setup.
+Download **`ROSE-OS-latest.apk`** directly from [GitHub Releases](https://github.com/aszone8511/ROSE-/releases/latest).

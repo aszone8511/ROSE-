@@ -267,6 +267,9 @@ fun SetupAndVisionScreen(
 
         Spacer(Modifier.height(10.dp))
 
+        val agentConfigs by app.modelRegistry.agentConfigsFlow.collectAsState()
+        var expandedAgentId by remember { mutableStateOf<String?>(null) }
+
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (activeTab) {
                 SetupTab.AI -> studioAiTabContent(
@@ -286,7 +289,10 @@ fun SetupAndVisionScreen(
                     onToggleProviderExpand = { id -> expandedProviderId = if (expandedProviderId == id) null else id },
                     tick = tick,
                     onBumpTick = { tick++ },
-                    onStatusNote = { statusNote = it }
+                    onStatusNote = { statusNote = it },
+                    agentConfigs = agentConfigs,
+                    expandedAgentId = expandedAgentId,
+                    onToggleAgentExpand = { id -> expandedAgentId = if (expandedAgentId == id) null else id }
                 )
 
                 SetupTab.PHONE -> studioPhoneTabContent(

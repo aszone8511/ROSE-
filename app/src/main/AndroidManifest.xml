@@ -120,6 +120,24 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Quick Settings Tile for silent cross-app ROSE invocation -->
+        <service
+            android:name=".platform.system.RoseTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_btn_speak_now"
+            android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Zero-dependency Doze-aware local maintenance job -->
+        <service
+            android:name=".platform.background.RoseMaintenanceJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Private Termux RUN_COMMAND result receiver (invoked only via explicit PendingIntent) -->
         <receiver
             android:name=".platform.termux.TermuxResultReceiver"

@@ -18,6 +18,11 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +62,56 @@ fun LazyListScope.studioVoiceTabContent(
     onBumpTick: () -> Unit,
     onStatusNote: (String) -> Unit
 ) {
+    item(key = "silent-wake-settings") {
+        val wakeState by com.rose.os.platform.voice.RoseVoiceService.wakeState.collectAsState()
+        val wakeStatus by com.rose.os.platform.voice.RoseVoiceService.statusText.collectAsState()
+        var chimeEnabled by remember {
+            mutableStateOf(app.vault.getString("wake_chime_enabled", "false") == "true")
+        }
+        GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("SILENT STANDBY & WAKE", color = RoseColors.FridayCyan, style = MaterialTheme.typography.labelMedium)
+                    LuminousBadge(wakeState.name.replace("_", " "), if (wakeState == com.rose.os.platform.voice.WakeState.ERROR) RoseColors.Warning else RoseColors.FridayCyan)
+                }
+                Text(
+                    "Zero repeating beeps: standby never loops Android's SpeechRecognizer. Tap the floating Orb, Quick Settings tile, or Notification Ask button for instant voice capture (Mode A). Optional offline KWS spotter hook is ready for custom model packs (Mode B).",
+                    color = RoseColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Status: $wakeStatus",
+                    color = RoseColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Optional wake chime", color = RoseColors.TextPrimary, style = MaterialTheme.typography.bodySmall)
+                        Text("Default OFF for silent listening", color = RoseColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = chimeEnabled,
+                        onCheckedChange = { enabled ->
+                            chimeEnabled = enabled
+                            app.vault.putString("wake_chime_enabled", if (enabled) "true" else "false")
+                            com.rose.os.platform.voice.RoseVoiceService.refreshChimePreference(enabled)
+                            onStatusNote(if (enabled) "Soft wake chime enabled." else "Silent wake mode active (no chime).")
+                        },
+                        colors = androidx.compose.material3.SwitchDefaults.colors(checkedThumbColor = RoseColors.FridayCyan)
+                    )
+                }
+            }
+        }
+    }
+
     item(key = "voice-profiles-card") {
         GlassCard(accent = RoseColors.Success, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

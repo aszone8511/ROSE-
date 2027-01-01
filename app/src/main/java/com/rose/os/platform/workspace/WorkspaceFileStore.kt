@@ -33,6 +33,15 @@ class WorkspaceFileStore(private val context: Context) {
                 throw SecurityException("Blocked path outside ROSE workspace.")
             }
             target.parentFile?.mkdirs()
+            if (target.exists() && target.isFile) {
+                val existing = runCatching { target.readText(Charsets.UTF_8) }.getOrNull()
+                if (existing != null && existing != content) {
+                    val backupDir = File(rootDir(), ".history").apply { mkdirs() }
+                    val safeName = safePath.replace('/', '_')
+                    File(backupDir, "${System.currentTimeMillis()}_$safeName").writeText(existing, Charsets.UTF_8)
+                    backupDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(20)?.forEach { it.delete() }
+                }
+            }
             target.writeText(content, Charsets.UTF_8)
             WorkspaceFileInfo(
                 relativePath = safePath,
@@ -41,6 +50,71 @@ class WorkspaceFileStore(private val context: Context) {
                 isHtml = safePath.endsWith(".html", true) || safePath.endsWith(".htm", true)
             )
         }
+    }
+
+    fun exists(rawRelativePath: String): Boolean {
+        val safePath = WorkspaceFileExtractor.sanitizeRelativePath(rawRelativePath) ?: return false
+        return runCatching {
+            val rootCanonical = rootDir().canonicalPath
+            val target = File(rootDir(), safePath)
+            target.canonicalPath.startsWith(rootCanonical + File.separator) && target.exists()
+        }.getOrDefault(false)
+    }
+
+    fun mkdir(rawRelativePath: String): Result<String> {
+        val safePath = WorkspaceFileExtractor.sanitizeRelativePath(rawRelativePath)
+            ?: return Result.failure(IllegalArgumentException("Unsafe or invalid folder path: $rawRelativePath"))
+        return runCatching {
+            val rootCanonical = rootDir().canonicalPath
+            val target = File(rootDir(), safePath)
+            if (!target.canonicalPath.startsWith(rootCanonical + File.separator)) {
+                throw SecurityException("Blocked folder path outside ROSE workspace.")
+            }
+            if (!target.exists() && !target.mkdirs()) {
+                throw IllegalStateException("Could not create folder: $safePath")
+            }
+            safePath
+        }
+    }
+
+    fun moveFile(rawSource: String, rawDest: String): Result<WorkspaceFileInfo> {
+        val safeSrc = WorkspaceFileExtractor.sanitizeRelativePath(rawSource)
+            ?: return Result.failure(IllegalArgumentException("Invalid source path: $rawSource"))
+        val safeDst = WorkspaceFileExtractor.sanitizeRelativePath(rawDest)
+            ?: return Result.failure(IllegalArgumentException("Invalid destination path: $rawDest"))
+        return runCatching {
+            val rootCanonical = rootDir().canonicalPath
+            val src = File(rootDir(), safeSrc)
+            val dst = File(rootDir(), safeDst)
+            if (!src.canonicalPath.startsWith(rootCanonical + File.separator) ||
+                !dst.canonicalPath.startsWith(rootCanonical + File.separator)
+            ) {
+                throw SecurityException("Blocked move outside ROSE workspace.")
+            }
+            if (!src.exists() || !src.isFile) {
+                throw IllegalArgumentException("Source file not found: $safeSrc")
+            }
+            dst.parentFile?.mkdirs()
+            if (!src.renameTo(dst)) {
+                src.copyTo(dst, overwrite = true)
+                src.delete()
+            }
+            WorkspaceFileInfo(
+                relativePath = safeDst,
+                sizeBytes = dst.length(),
+                lastModifiedMs = dst.lastModified(),
+                isHtml = safeDst.endsWith(".html", true) || safeDst.endsWith(".htm", true)
+            )
+        }
+    }
+
+    fun listFolders(): List<String> {
+        val root = rootDir()
+        return root.walkTopDown()
+            .filter { it.isDirectory && it != root && !it.name.startsWith(".") }
+            .map { it.relativeTo(root).path.replace('\\', '/') }
+            .sorted()
+            .toList()
     }
 
     fun readFile(rawRelativePath: String): Result<String> {
@@ -72,7 +146,7 @@ class WorkspaceFileStore(private val context: Context) {
     fun listFiles(): List<WorkspaceFileInfo> {
         val root = rootDir()
         return root.walkTopDown()
-            .filter { it.isFile }
+            .filter { it.isFile && !it.relativeTo(root).path.replace('\\', '/').startsWith(".history/") }
             .map { file ->
                 val rel = file.relativeTo(root).path.replace('\\', '/')
                 WorkspaceFileInfo(

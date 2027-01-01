@@ -130,7 +130,8 @@ class ExtensionsTest {
             }
         }
         val mcp = McpJsonRpcClient(transport)
-        val tools = mcp.listTools("http://127.0.0.1:8080/mcp")
+        assertTrue(mcp.listTools("http://127.0.0.1:8080/mcp").isEmpty())
+        val tools = mcp.listTools("https://mcp.example.com/mcp")
         assertEquals(2, tools.size)
         assertEquals("web_fetch", tools[0].name)
     }

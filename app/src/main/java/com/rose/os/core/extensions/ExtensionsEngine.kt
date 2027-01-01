@@ -374,7 +374,7 @@ class GitHubRepoClient(private val transport: HttpTransport) {
             url,
             mapOf(
                 "Accept" to "application/vnd.github+json",
-                "User-Agent" to "ROSE-OS-Android/5.0"
+                "User-Agent" to USER_AGENT
             )
         )
         if (res.code !in 200..299) {
@@ -410,15 +410,49 @@ class GitHubRepoClient(private val transport: HttpTransport) {
     }
 
     suspend fun fetchReadme(fullName: String): String {
-        val url = "https://api.github.com/repos/$fullName/readme"
+        val clean = fullName.trim()
+        if (!REPO_NAME_REGEX.matches(clean)) return ""
+        val url = "https://api.github.com/repos/$clean/readme"
         val res = transport.get(
             url,
             mapOf(
                 "Accept" to "application/vnd.github.raw+json",
-                "User-Agent" to "ROSE-OS-Android/5.0"
+                "User-Agent" to USER_AGENT
             )
         )
         return if (res.code in 200..299) res.body else ""
+    }
+
+    companion object {
+        private val REPO_NAME_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+        const val USER_AGENT = "ROSE-OS-Android/9.0"
+    }
+}
+
+object ExternalUrlGuard {
+    private val blockedHosts = setOf("metadata.google.internal", "169.254.169.254", "0.0.0.0")
+    private val privateIpv4Regex = Regex("^(10\\.|127\\.|169\\.254\\.|172\\.(1[6-9]|2\\d|3[01])\\.|192\\.168\\.|0\\.)")
+
+    fun validateHttpsUrl(rawUrl: String, allowLocalhostHttp: Boolean = false): Result<String> {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return Result.failure(IllegalArgumentException("URL is empty."))
+        return runCatching {
+            val uri = java.net.URI(trimmed)
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            val host = uri.host?.lowercase()?.trim('[', ']').orEmpty()
+            if (host.isBlank()) throw IllegalArgumentException("URL is missing a valid host.")
+            val isLocal = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "::1"
+            if (scheme != "https" && !(allowLocalhostHttp && scheme == "http" && isLocal)) {
+                throw SecurityException("Only HTTPS endpoints are allowed for external connections.")
+            }
+            if (isLocal && !allowLocalhostHttp) {
+                throw SecurityException("Blocked loopback network host: $host")
+            }
+            if (!isLocal && (host in blockedHosts || privateIpv4Regex.containsMatchIn(host) || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:"))) {
+                throw SecurityException("Blocked private or metadata network host: $host")
+            }
+            trimmed
+        }
     }
 }
 
@@ -429,13 +463,14 @@ data class McpToolInfo(
 
 class McpJsonRpcClient(private val transport: HttpTransport) {
     suspend fun listTools(endpointUrl: String, headers: Map<String, String> = emptyMap()): List<McpToolInfo> {
+        val safeUrl = ExternalUrlGuard.validateHttpsUrl(endpointUrl).getOrElse { return emptyList() }
         val payload = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 1)
             .put("method", "tools/list")
             .put("params", JSONObject())
             .toString()
-        val res = transport.postJson(endpointUrl, headers, payload)
+        val res = transport.postJson(safeUrl, headers, payload)
         if (res.code !in 200..299) return emptyList()
         return try {
             val tools = JSONObject(res.body)
@@ -459,13 +494,14 @@ class McpJsonRpcClient(private val transport: HttpTransport) {
         argumentsJson: JSONObject,
         headers: Map<String, String> = emptyMap()
     ): Result<String> {
+        val safeUrl = ExternalUrlGuard.validateHttpsUrl(endpointUrl).getOrElse { return Result.failure(it) }
         val payload = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 2)
             .put("method", "tools/call")
             .put("params", JSONObject().put("name", toolName).put("arguments", argumentsJson))
             .toString()
-        val res = transport.postJson(endpointUrl, headers, payload)
+        val res = transport.postJson(safeUrl, headers, payload)
         return if (res.code in 200..299) {
             Result.success(res.body)
         } else {
