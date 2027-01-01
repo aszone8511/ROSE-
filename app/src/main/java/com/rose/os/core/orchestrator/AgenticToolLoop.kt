@@ -57,7 +57,8 @@ class AgenticToolLoop(
     private val toolExecutor: ToolExecutor,
     private val registry: RoseEcosystemRegistry,
     private val ultronVerifier: UltronVerifier = UltronVerifier(),
-    private val maxRounds: Int = 4
+    private val maxRounds: Int = 4,
+    private val toolGuard: (String) -> String? = { null }
 ) {
     suspend fun run(
         userPrompt: String,
@@ -96,12 +97,14 @@ class AgenticToolLoop(
                 - open_app {app_query} — launch an installed Android app
                 - read_screen {} — inspect visible screen elements
                 - tap_element {target} — tap visible UI button/text
-                - scroll_screen {} — scroll screen forward
+                - scroll_screen {} / scroll_back {} — scroll screen forward or backward
                 - type_text {text} — type into focused field
+                - press_back {} / press_home {} — perform Android global navigation
                 - device_status {} — read battery, storage, AI status
+                - time_date {} / calculate {expression} — local clock & safe arithmetic
                 - notifications_read {} — read recent notifications
                 - clipboard_read {} / clipboard_write {text}
-                - remember_fact {fact} / recall_memory {}
+                - remember_fact {fact} / recall_memory {} / learned_apps {}
                 - github_search {query} — discover live open-source GitHub repositories
                 - create_skill {name, description, body} — create a reusable SKILL.md skill
                 - audit_integrations {} — audit all marketplace extensions
@@ -246,6 +249,48 @@ class AgenticToolLoop(
                         )
                     }
 
+                    val denial = toolGuard(parsed.tool)
+                    if (denial != null) {
+                        val deniedOutcome = ExecutionOutcome(
+                            toolName = parsed.tool,
+                            claimedSuccess = false,
+                            evidence = emptyList(),
+                            outputSummary = denial,
+                            error = "PERMISSION_DENIED"
+                        )
+                        toolOutcomes.add(deniedOutcome)
+                        val deniedAudit = UltronAuditResult(
+                            approved = false,
+                            confidence = 1f,
+                            findings = listOf(denial),
+                            summary = "ULTRON Denied: insufficient access level."
+                        )
+                        lastAudit = deniedAudit
+                        registry.updateAgentState(
+                            CoreAgentId.ULTRON.nodeId,
+                            AgentRuntimeState.ERROR,
+                            "Blocked ${parsed.tool}",
+                            progress = 0.85f,
+                            fromNodeId = core.nodeId
+                        )
+                        onProgress(
+                            TaskRunStep(
+                                id = toolStepId,
+                                label = "⚠ ${parsed.tool} blocked",
+                                status = TaskStepStatus.FAILED,
+                                detail = denial.take(110)
+                            )
+                        )
+                        transcript.add(ChatMessage("assistant", aiRes.text))
+                        transcript.add(
+                            ChatMessage(
+                                "user",
+                                "TOOL_RESULT (${parsed.tool}): success=false; output=$denial; error=PERMISSION_DENIED\nExplain clearly to the user without retrying restricted tools."
+                            )
+                        )
+                        continue
+                    }
+
                     val outcome = toolExecutor.execute(parsed.tool, parsed.args)
                     toolOutcomes.add(outcome)
 
@@ -333,8 +378,9 @@ class AgenticToolLoop(
         val fenceRegex = Regex("```(?:json)?\\s*(\\{[\\s\\S]*?\\})\\s*```", RegexOption.IGNORE_CASE)
         fenceRegex.find(text)?.groupValues?.getOrNull(1)?.let { return it }
         if (text.startsWith("{") && text.endsWith("}")) return text
-        val first = text.indexOf("{\"action\"")
-        if (first >= 0) {
+        val actionMatch = Regex("\\{\\s*\"action\"\\s*:").find(text)
+        if (actionMatch != null) {
+            val first = actionMatch.range.first
             val last = text.lastIndexOf('}')
             if (last > first) return text.substring(first, last + 1)
         }

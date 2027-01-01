@@ -37,7 +37,7 @@ class SecureKeyVault(context: Context) {
             val ciphertext = cipher.doFinal(plainValue.toByteArray(Charsets.UTF_8))
             val packed = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
                 Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-            prefs.edit().putString(key, packed).remove("raw_$key").commit()
+            prefs.edit().putString(key, packed).remove("raw_$key").apply()
             // Immediate roundtrip verify so we catch flaky OEM Keystore immediately
             val verified = getSecret(key) == plainValue
             if (!verified) error("Keystore roundtrip mismatch")
@@ -49,7 +49,7 @@ class SecureKeyVault(context: Context) {
             prefs.edit()
                 .putString("raw_$key", Base64.encodeToString(plainValue.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
                 .remove(key)
-                .commit()
+                .apply()
             true
         }
     }

@@ -407,6 +407,9 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         return out
     }
 
+    fun deleteExtension(id: String): Boolean =
+        writableDatabase.delete("extensions", "id = ?", arrayOf(id)) > 0
+
     fun saveMarketplaceSnapshots(snapshots: List<MarketplaceSnapshot>) {
         val db = writableDatabase
         db.beginTransaction()

@@ -173,6 +173,16 @@ class AndroidToolExecutor(
                 }
             }
 
+            "scroll_back" -> {
+                val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val ok = service.scrollBackward()
+                if (ok) {
+                    ExecutionOutcome(toolName, true, listOf(VerificationEvidence("scrolled", "backward")), "Scrolled screen back.")
+                } else {
+                    ExecutionOutcome(toolName, false, emptyList(), "No scrollable container found on screen.", "NOT_SCROLLABLE")
+                }
+            }
+
             "type_text" -> {
                 val text = arguments["text"].orEmpty()
                 val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)

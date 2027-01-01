@@ -147,7 +147,7 @@ class RoseOrchestrator(
                 department = registry.departmentById("design") ?: dept,
                 reason = "Open live HTML preview",
                 suggestedTool = "preview_html",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -157,7 +157,7 @@ class RoseOrchestrator(
                 department = registry.departmentById("memory_admin") ?: dept,
                 reason = "List saved ROSE workspace files",
                 suggestedTool = "file_list",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -167,7 +167,7 @@ class RoseOrchestrator(
                 department = registry.departmentById("automation") ?: dept,
                 reason = "Write text to clipboard",
                 suggestedTool = "clipboard_write",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -197,6 +197,16 @@ class RoseOrchestrator(
                 department = registry.departmentById("automation") ?: dept,
                 reason = "Screen tap action",
                 suggestedTool = "tap_element",
+                requiredCapability = RoseCapability.SCREEN_CONTROL
+            )
+        }
+
+        if (lower.contains("scroll up") || lower.contains("scroll back") || lower.contains("scroll previous")) {
+            return RoutingDecision(
+                handler = CoreAgentId.FRIDAY,
+                department = registry.departmentById("automation") ?: dept,
+                reason = "Screen scroll back action",
+                suggestedTool = "scroll_back",
                 requiredCapability = RoseCapability.SCREEN_CONTROL
             )
         }
@@ -267,7 +277,7 @@ class RoseOrchestrator(
                 department = registry.departmentById("memory_admin") ?: dept,
                 reason = "Read recent notifications",
                 suggestedTool = "notifications_read",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -277,7 +287,7 @@ class RoseOrchestrator(
                 department = registry.departmentById("automation") ?: dept,
                 reason = "Read device clipboard",
                 suggestedTool = "clipboard_read",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -287,7 +297,7 @@ class RoseOrchestrator(
                 department = registry.departmentById("memory_admin") ?: dept,
                 reason = "Save long-term memory",
                 suggestedTool = "remember_fact",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -297,7 +307,7 @@ class RoseOrchestrator(
                 department = registry.departmentById("memory_admin") ?: dept,
                 reason = "Recall long-term memories",
                 suggestedTool = "recall_memory",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -327,7 +337,7 @@ class RoseOrchestrator(
                 department = registry.departmentById("memory_admin") ?: dept,
                 reason = "Inspect learned app UI maps",
                 suggestedTool = "learned_apps",
-                requiredCapability = RoseCapability.CHAT
+                requiredCapability = RoseCapability.SYSTEM_FILES
             )
         }
 
@@ -544,15 +554,16 @@ class RoseOrchestrator(
                 registry.updateAgentState(CoreAgentId.ULTRON.nodeId, AgentRuntimeState.ERROR, "Audit blocked", 0.3f)
             }
         } else {
-            val hints = selfImprovement.buildPromptHints()
-            val memories = contextMemoryProvider.topMemories(5).filter { it.isNotBlank() }
-            val learnedApps = contextMemoryProvider.learnedAppSummaries(5).filter { it.isNotBlank() }
-            val activeSkills = contextMemoryProvider.activeSkillSummaries(4).filter { it.isNotBlank() }
+            val canReadPrivateContext = permissionPolicy.isAllowed(speaker, RoseCapability.SYSTEM_FILES)
+            val hints = if (canReadPrivateContext) selfImprovement.buildPromptHints() else ""
+            val memories = if (canReadPrivateContext) contextMemoryProvider.topMemories(5).filter { it.isNotBlank() } else emptyList()
+            val learnedApps = if (canReadPrivateContext) contextMemoryProvider.learnedAppSummaries(5).filter { it.isNotBlank() } else emptyList()
+            val activeSkills = if (canReadPrivateContext) contextMemoryProvider.activeSkillSummaries(4).filter { it.isNotBlank() } else emptyList()
             val sysPrompt = buildString {
                 append("You are ${decision.handler.name}, part of ROSE OS—a personal AI operating system on Android. ")
                 append("Department focus: ${decision.department.name} (${decision.department.description}). ")
                 append(permissionPolicy.stylePromptFor(speaker))
-                append(" Be honest: never claim you executed a phone action or created a file unless verified tool output confirms it.")
+                append(" Respond directly, practically, and concisely without unnecessary lecturing. Be honest: never claim you executed a phone action or created a file unless verified tool output confirms it.")
                 if (memories.isNotEmpty()) {
                     append("\nSaved user memories & preferences:\n")
                     memories.forEach { append("- ").append(it).append('\n') }
@@ -576,14 +587,24 @@ class RoseOrchestrator(
                     toolExecutor = toolExecutor,
                     registry = registry,
                     ultronVerifier = ultronVerifier,
-                    maxRounds = 4
+                    maxRounds = 4,
+                    toolGuard = { toolName ->
+                        val cap = permissionPolicy.capabilityForTool(toolName)
+                        when {
+                            !permissionPolicy.isAllowed(speaker, cap) ->
+                                "Access restricted: ${speaker.displayName} (${speaker.role.label}) lacks permission for ${cap.label} ($toolName)."
+                            permissionPolicy.requiresStrongAuth(cap) && !strongAuthConfirmed ->
+                                "Strong owner authentication required before running $toolName (${cap.label}). Run it directly via a confirmed command."
+                            else -> null
+                        }
+                    }
                 )
                 val loopResult = loop.run(
                     userPrompt = prompt,
                     core = decision.handler,
                     department = decision.department,
                     systemPrompt = sysPrompt,
-                    history = snapshotHistory(8),
+                    history = if (canReadPrivateContext) snapshotHistory(8) else emptyList(),
                     drainSteering = drainSteering,
                     onProgress = onProgress
                 )
@@ -606,7 +627,7 @@ class RoseOrchestrator(
                 }
 
                 reply = if (loopResult.success) {
-                    appendHistory(prompt, loopResult.replyText)
+                    if (canReadPrivateContext) appendHistory(prompt, loopResult.replyText)
                     loopResult.replyText
                 } else {
                     selfImprovement.recordFailure(
@@ -617,7 +638,7 @@ class RoseOrchestrator(
                     loopResult.replyText
                 }
             } else {
-                val messages = (snapshotHistory(8) + ChatMessage("user", prompt))
+                val messages = ((if (canReadPrivateContext) snapshotHistory(8) else emptyList()) + ChatMessage("user", prompt))
                 onProgress(
                     TaskRunStep(
                         id = "llm-reply",
@@ -629,7 +650,7 @@ class RoseOrchestrator(
                 val aiResult = aiRouter.complete(messages, systemPrompt = sysPrompt)
                 usedProvider = aiResult.providerId
                 reply = if (aiResult.success) {
-                    appendHistory(prompt, aiResult.text)
+                    if (canReadPrivateContext) appendHistory(prompt, aiResult.text)
                     planSteps.add("AI reasoning complete via ${aiResult.providerId}")
                     onProgress(
                         TaskRunStep(
@@ -660,35 +681,37 @@ class RoseOrchestrator(
             }
 
             // Safety net: if the LLM wrote HTML/CSS/JS markdown blocks instead of calling file_write,
-            // automatically extract and save them as real workspace files with a live preview button!
-            val extracted = WorkspaceFileExtractor.extractFromMarkdown(reply, prompt)
-            if (extracted.isNotEmpty()) {
-                val bundledHtml = extracted.firstOrNull { it.relativePath.endsWith(".html", true) }?.let { htmlFile ->
-                    WorkspaceFileExtractor.buildPreviewHtml(htmlFile.content, extracted)
-                }
-                extracted.forEach { f ->
-                    val contentToWrite = if (bundledHtml != null && f.relativePath.endsWith(".html", true)) {
-                        bundledHtml
-                    } else f.content
-                    val writeOut = toolExecutor.execute(
-                        "file_write",
-                        mapOf("path" to f.relativePath, "content" to contentToWrite)
-                    )
-                    if (writeOut.claimedSuccess) {
-                        val savedPath = writeOut.evidence.firstOrNull { it.kind == "file_path" }?.detail ?: f.relativePath
-                        if (savedPath !in savedFiles) savedFiles.add(savedPath)
-                        if (savedPath.endsWith(".html", true) || savedPath.endsWith(".htm", true)) {
-                            previewPath = savedPath
-                        }
-                        planSteps.add("Auto-saved file: $savedPath")
-                        onProgress(
-                            TaskRunStep(
-                                id = "autosave-$savedPath",
-                                label = "Saved $savedPath",
-                                status = TaskStepStatus.DONE,
-                                detail = "${contentToWrite.length} chars ready for live preview"
-                            )
+            // automatically extract and save them when speaker is authorized for SYSTEM_FILES.
+            if (canReadPrivateContext) {
+                val extracted = WorkspaceFileExtractor.extractFromMarkdown(reply, prompt)
+                if (extracted.isNotEmpty()) {
+                    val bundledHtml = extracted.firstOrNull { it.relativePath.endsWith(".html", true) }?.let { htmlFile ->
+                        WorkspaceFileExtractor.buildPreviewHtml(htmlFile.content, extracted)
+                    }
+                    extracted.forEach { f ->
+                        val contentToWrite = if (bundledHtml != null && f.relativePath.endsWith(".html", true)) {
+                            bundledHtml
+                        } else f.content
+                        val writeOut = toolExecutor.execute(
+                            "file_write",
+                            mapOf("path" to f.relativePath, "content" to contentToWrite)
                         )
+                        if (writeOut.claimedSuccess) {
+                            val savedPath = writeOut.evidence.firstOrNull { it.kind == "file_path" }?.detail ?: f.relativePath
+                            if (savedPath !in savedFiles) savedFiles.add(savedPath)
+                            if (savedPath.endsWith(".html", true) || savedPath.endsWith(".htm", true)) {
+                                previewPath = savedPath
+                            }
+                            planSteps.add("Auto-saved file: $savedPath")
+                            onProgress(
+                                TaskRunStep(
+                                    id = "autosave-$savedPath",
+                                    label = "Saved $savedPath",
+                                    status = TaskStepStatus.DONE,
+                                    detail = "${contentToWrite.length} chars ready for live preview"
+                                )
+                            )
+                        }
                     }
                 }
             }

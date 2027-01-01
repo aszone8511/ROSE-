@@ -100,7 +100,7 @@ class RoseAccessibilityService : AccessibilityService() {
             var cursor: AccessibilityNodeInfo? = node
             var depth = 0
             while (cursor != null && depth < 10) {
-                if (cursor.isClickable && cursor.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                if (cursor.isClickable && cursor.isEnabled && cursor.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     return true
                 }
                 cursor = cursor.parent
@@ -121,18 +121,23 @@ class RoseAccessibilityService : AccessibilityService() {
 
     fun scrollForward(): Boolean = runCatching {
         val root = rootInActiveWindow ?: return false
-        scrollRecursive(root, depth = 0)
+        scrollRecursive(root, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, depth = 0)
     }.getOrDefault(false)
 
-    private fun scrollRecursive(node: AccessibilityNodeInfo, depth: Int): Boolean {
+    fun scrollBackward(): Boolean = runCatching {
+        val root = rootInActiveWindow ?: return false
+        scrollRecursive(root, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, depth = 0)
+    }.getOrDefault(false)
+
+    private fun scrollRecursive(node: AccessibilityNodeInfo, action: Int, depth: Int): Boolean {
         if (depth > 18) return false
-        if (node.isScrollable && runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }.getOrDefault(false)) {
+        if (node.isScrollable && runCatching { node.performAction(action) }.getOrDefault(false)) {
             return true
         }
         val count = runCatching { node.childCount }.getOrDefault(0).coerceAtMost(40)
         for (i in 0 until count) {
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-            if (scrollRecursive(child, depth + 1)) return true
+            if (scrollRecursive(child, action, depth + 1)) return true
         }
         return false
     }

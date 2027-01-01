@@ -47,7 +47,11 @@ class WorkspaceFileStore(private val context: Context) {
         val safePath = WorkspaceFileExtractor.sanitizeRelativePath(rawRelativePath)
             ?: return Result.failure(IllegalArgumentException("Unsafe or invalid path: $rawRelativePath"))
         return runCatching {
+            val rootCanonical = rootDir().canonicalPath
             val target = File(rootDir(), safePath)
+            if (!target.canonicalPath.startsWith(rootCanonical + File.separator) && target.canonicalPath != rootCanonical) {
+                throw SecurityException("Blocked path outside ROSE workspace.")
+            }
             if (!target.exists() || !target.isFile) {
                 throw IllegalArgumentException("File not found: $safePath")
             }
@@ -57,8 +61,12 @@ class WorkspaceFileStore(private val context: Context) {
 
     fun deleteFile(rawRelativePath: String): Boolean {
         val safePath = WorkspaceFileExtractor.sanitizeRelativePath(rawRelativePath) ?: return false
-        val target = File(rootDir(), safePath)
-        return target.exists() && target.delete()
+        return runCatching {
+            val rootCanonical = rootDir().canonicalPath
+            val target = File(rootDir(), safePath)
+            if (!target.canonicalPath.startsWith(rootCanonical + File.separator)) return false
+            target.exists() && target.delete()
+        }.getOrDefault(false)
     }
 
     fun listFiles(): List<WorkspaceFileInfo> {

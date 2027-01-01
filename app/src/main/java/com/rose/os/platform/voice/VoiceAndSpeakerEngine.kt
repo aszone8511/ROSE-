@@ -74,6 +74,9 @@ class VoiceEngine(private val context: Context) {
     val ambientWindowUntilMs: StateFlow<Long> = _ambientWindowUntilMs.asStateFlow()
 
     @Volatile
+    private var pendingSpeakText: String? = null
+
+    @Volatile
     var onTtsDone: (() -> Unit)? = null
 
     fun hasMicPermission(): Boolean =
@@ -116,6 +119,9 @@ class VoiceEngine(private val context: Context) {
                             }
                         })
                         ttsReady = true
+                        val queued = pendingSpeakText
+                        pendingSpeakText = null
+                        if (!queued.isNullOrBlank()) speak(queued)
                     }
                 }
             }
@@ -124,14 +130,17 @@ class VoiceEngine(private val context: Context) {
 
     fun speak(text: String) {
         if (text.isBlank()) return
-        if (tts == null) initTts()
-        if (!ttsReady) return
         val clean = text
             .replace(Regex("```[\\s\\S]*?```"), "Code saved to workspace.")
             .replace(Regex("[*#`>]"), "")
             .trim()
             .take(360)
         if (clean.isBlank()) return
+        if (!ttsReady) {
+            pendingSpeakText = clean
+            initTts()
+            return
+        }
         runCatching {
             _isSpeaking.value = true
             tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "rose-utterance-${System.currentTimeMillis()}")
@@ -259,6 +268,11 @@ class VoiceEngine(private val context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBuf <= 0) return Result.failure(IllegalStateException("AudioRecord buffer unsupported on this device"))
+        val pausedWake = RoseVoiceService.serviceRunning.value
+        if (pausedWake) {
+            RoseVoiceService.pauseForManualListen()
+            runCatching { Thread.sleep(180L) }
+        }
         var recorder: AudioRecord? = null
         return try {
             recorder = AudioRecord(
@@ -296,6 +310,7 @@ class VoiceEngine(private val context: Context) {
         } finally {
             runCatching { recorder?.stop() }
             runCatching { recorder?.release() }
+            if (pausedWake) RoseVoiceService.resumeAfterManualListen()
         }
     }
 
@@ -527,11 +542,12 @@ class RoseVoiceService : Service() {
             // User just said "Hey Jarvis" / "Rose" — acknowledge & stay open for the actual request!
             awaitingFollowUp = true
             app.voiceEngine.extendAmbientWindow(15_000L)
+            val isGuest = app.isGuestLocked.value
             val greeting = when (targetCore) {
-                CoreAgentId.JARVIS -> "Yes Raza, JARVIS is listening."
-                CoreAgentId.FRIDAY -> "Listening, boss."
+                CoreAgentId.JARVIS -> if (isGuest) "JARVIS is listening (Guest Mode)." else "Yes Raza, JARVIS is listening."
+                CoreAgentId.FRIDAY -> if (isGuest) "Listening in Guest Mode." else "Listening, boss."
                 CoreAgentId.ULTRON -> "ULTRON online. State your request."
-                CoreAgentId.ROSE -> "I'm listening, Raza."
+                CoreAgentId.ROSE -> if (isGuest) "I'm listening in Guest Mode." else "I'm listening, Raza."
             }
             showOverlayPill(targetCore, greeting, autoHideMs = 8_000L)
             app.voiceEngine.speak(greeting)

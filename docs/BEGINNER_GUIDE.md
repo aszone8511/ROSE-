@@ -1,4 +1,4 @@
-# ROSE OS — Beginner Setup Guide (`v6.0.0-sentinel1`)
+# ROSE OS — Beginner Setup Guide (`v7.0.0-aegis1`)
 
 Welcome, Raza! This guide takes 2 minutes directly on your Android phone (zero laptop, \$0 budget).
 
@@ -61,8 +61,8 @@ After ROSE finishes speaking, you have a **15-second follow-up window** to keep 
 ## Step 5: Explore More
 
 - **Camera Vision AI:** `Studio → Phone → CAMERA VISION AI → Open → Analyze Scene` (now automatically rotates upright!)
-- **Guest Lock Mode:** Tap `Lock Overlay → Guest Mode` when handing your phone to someone — private files, notifications, memory, camera, voice profiles & Termux stay blocked until you verify with fingerprint/PIN.
-- **Portable Backup (No Secrets):** `Studio → Memory → PORTABLE BACKUP` lets you export `rose-backup.json` to `Downloads/ROSE/` or copy/restore via clipboard without ever exporting API keys.
+- **Guest Lock Mode & Per-Guest Permissions:** Tap `Lock Overlay → Guest Mode` when handing your phone to someone — owner chat history, private files, notifications, memory, camera, voice profiles & Termux stay hidden and blocked until you verify with fingerprint/PIN. Customize trusted guests anytime with the **Apps / Research / Camera / Screen / Files/Mem** toggle chips in `Studio → Voice`.
+- **Portable Backup (No Secrets):** `Studio → Memory → PORTABLE BACKUP` includes **`Save File…`** / **`Load File…`** (Android file picker) plus `Downloads`, `Copy JSON`, and `Restore Clip` without ever exporting API keys.
 - **Termux Diff & Revert:** `Studio → Memory → TERMUX SAFE SELF-EDIT BRANCH` includes one-tap **Status & Diff** and **Revert Changes** (both gated by **ULTRON** biometric/PIN approval).
 - **2D Blueprint Office:** Say **`Open the office`**, tap any bay, and tap **`Send Task →`**
 - **3D Neural Galaxy:** Say **`Show me the whole structure`**, check live status pills & tap department focus chips

@@ -160,55 +160,59 @@ fun HtmlPreviewOverlay(
                             .padding(12.dp)
                     )
                 } else {
-                    val frameModifier = if (desktopMode) {
-                        Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).width(1024.dp).fillMaxHeight()
-                    } else {
-                        Modifier.fillMaxSize()
-                    }
-                    AndroidView(
-                        modifier = frameModifier,
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                settings.useWideViewPort = desktopMode
-                                settings.loadWithOverviewMode = desktopMode
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                        if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                            jsError = "${consoleMessage.message()} (line ${consoleMessage.lineNumber()})"
-                                        }
-                                        return true
-                                    }
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                        val url = request?.url ?: return false
-                                        val scheme = url.scheme.orEmpty()
-                                        if (scheme == "http" || scheme == "https") {
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    val webViewBlock: @Composable (Modifier) -> Unit = { mod ->
+                        AndroidView(
+                            modifier = mod,
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    settings.useWideViewPort = desktopMode
+                                    settings.loadWithOverviewMode = desktopMode
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                            if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                                jsError = "${consoleMessage.message()} (line ${consoleMessage.lineNumber()})"
                                             }
                                             return true
                                         }
-                                        return false
                                     }
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            val url = request?.url ?: return false
+                                            val scheme = url.scheme.orEmpty()
+                                            if (scheme == "http" || scheme == "https") {
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                }
+                                                return true
+                                            }
+                                            return false
+                                        }
+                                    }
+                                    webViewRef = this
                                 }
-                                webViewRef = this
+                            },
+                            update = { webView ->
+                                webView.settings.useWideViewPort = desktopMode
+                                webView.settings.loadWithOverviewMode = desktopMode
+                                val tagKey = "${filePath}#${htmlContent.hashCode()}#${reloadNonce}#${desktopMode}"
+                                if (webView.tag != tagKey) {
+                                    webView.tag = tagKey
+                                    webView.loadDataWithBaseURL("about:blank", htmlContent, "text/html", "UTF-8", null)
+                                }
                             }
-                        },
-                        update = { webView ->
-                            webView.settings.useWideViewPort = desktopMode
-                            webView.settings.loadWithOverviewMode = desktopMode
-                            val tagKey = "${filePath}#${htmlContent.hashCode()}#${reloadNonce}#${desktopMode}"
-                            if (webView.tag != tagKey) {
-                                webView.tag = tagKey
-                                webView.loadDataWithBaseURL("about:blank", htmlContent, "text/html", "UTF-8", null)
-                            }
+                        )
+                    }
+                    if (desktopMode) {
+                        Box(modifier = Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+                            webViewBlock(Modifier.width(1024.dp).fillMaxHeight())
                         }
-                    )
+                    } else {
+                        webViewBlock(Modifier.fillMaxSize())
+                    }
                 }
             }
         }

@@ -1,29 +1,29 @@
-# ROSE OS — SENTINEL Edition (`v6.0.0-sentinel1`)
+# ROSE OS — AEGIS Edition (`v7.0.0-aegis1`)
 
 **Project ROSE** is a free, open-source, phone-first Android AI assistant, **circular home screen launcher**, and **biometric lock screen overlay** — built with **Kotlin + Jetpack Compose + Material 3** (`minSdk 26`, `targetSdk 35`) and **zero paid dependencies**.
 
 ---
 
-## What's New in `v6.0.0-sentinel1` (SENTINEL Edition)
+## What's New in `v7.0.0-aegis1` (AEGIS Edition)
 
-### Security Enforcement, Portable Backups & Lifecycle Polish
-- **Enforced Guest Lock End-to-End**: Selecting Guest Mode on the lock screen now locks the active app session to `LIMITED_GUEST` across Home, Talk, background wake commands, Camera Vision AI, Notification Digest, Voice profiles, Memory, Workspace Files, and Termux — displaying a tap-to-unlock Owner biometric banner until verified.
-- **Hardened Transport, Broadcast & Permission Surface**: Made `TermuxResultReceiver` private (`android:exported="false"`), replaced global cleartext traffic with `network_security_config.xml` (HTTPS everywhere; HTTP allowed only for `localhost`/`127.0.0.1`/`10.0.2.2` local MCP servers), and removed 6 unused Android permissions.
-- **Portable No-Secret JSON Backup & Restore**: New `RoseBackupCodec` exports memories, learned app maps, lessons, user profiles, and Marketplace state to `rose-backup.json` (workspace + `Downloads/ROSE/`) or clipboard — explicitly omitting API keys — and merges safely on restore while preventing non-owner profiles from escalating to `OWNER`.
-- **Termux Self-Edit Diff & Revert Controls**: Added `Status & Diff` and `Revert Changes` actions in `Studio → Memory` routed through **ULTRON**'s `BiometricPrompt`/PIN gate with live stdout/stderr/exit-code streaming into Talk, plus safer `git checkout -B` scripts.
-- **CameraX Rotation Fix & Memory Hygiene**: Vision AI now rotates captured frames using `image.imageInfo.rotationDegrees` before downscaling and recycles intermediate `Bitmap` objects in `finally`.
-- **Studio Lifecycle, Async Loading & Data Cleanup**: Control Studio now refreshes Mic/Camera/Overlay/Battery/Termux status on `ON_RESUME`, loads SQLite/workspace data on `Dispatchers.IO`, derives the AI key badge reactively, sanitizes new guest IDs, and adds delete buttons for memories, learned apps, and non-owner guests.
-- **Notification Listener & CI Modernization**: `RoseNotificationListenerService` ignores ROSE's own alerts, reads `EXTRA_BIG_TEXT`, deduplicates alerts, and guards clipboard reads; `AiRouter` points to `Studio → AI Brain`; GitHub Actions updated to current verified releases.
+### Deep Permission Enforcement, Multi-User Controls & Real-Device Fixes
+- **Closed Guest Privilege Bypasses (`PermissionPolicy.capabilityForTool`)**: Fast-path private tools (`notifications_read`, `clipboard_read`/`write`, `remember_fact`, `recall_memory`, `file_list`, `preview_html`, `learned_apps`) now require `SYSTEM_FILES`; `AgenticToolLoop` enforces `toolGuard` before every LLM-requested tool call (and blocks strong-auth tools like `termux_run`); prompt context injection (`memories`, `learnedApps`, `activeSkills`, chat `history`) and auto-extracted `file_write` are gated on `SYSTEM_FILES`.
+- **Isolated Guest Mode Talk Feed**: Owner chat history is hidden (never deleted) during Guest Lock while guests see only their own session turns; `Clear Chat` is disabled in Guest Mode.
+- **Per-Guest Capability Toggle Chips**: Configure each authorized guest's permissions (`Apps`, `Research`, `Camera`, `Screen`, `Files/Mem`) right in `Studio → Voice`, persisted to SQLite.
+- **Android SAF File Backup & Restore**: `Studio → Memory → PORTABLE BACKUP` now supports native **`Save File…`** (`CreateDocument`) and **`Load File…`** (`OpenDocument`) for `rose-backup.json` alongside `Downloads`, `Copy JSON`, and `Restore Clip` — always excluding API keys.
+- **Voice, Preview, Accessibility & Workspace Fixes**: Queues the first TTS utterance until `TextToSpeech` is ready; pauses/resumes `RoseVoiceService` during `AudioRecord` voice enrollment/matching to eliminate mic collisions; keeps Guest Mode wake greetings owner-name-free; fixes `HtmlPreviewOverlay` Desktop Mode to a real horizontally scrollable `1024dp` viewport; enforces canonical workspace path checks in `readFile`/`deleteFile`; adds `scroll_back`, checks `isEnabled` in `clickByText`, and handles spaced JSON keys (`{"action": "tool"}`) in `AgenticToolLoop`.
+- **Marketplace & Lint Polish**: Discovered MCP servers now run through `SecurityAuditor` (starting as `ANALYZED`), skill slugs are sanitized, entries include a persistent **`Remove`** button, and `SecureKeyVault` uses non-blocking `.apply()` (clearing both `ApplySharedPref` lint warnings).
 
 ---
 
-## Core Capabilities (Preserved from `v5.0` FORGE, `v4.0` APEX & `v3.0` Aura)
+## Core Capabilities (Preserved from `v6.0` SENTINEL, `v5.0` FORGE & `v4.0` APEX)
+- **Enforced Guest Lock, HTTPS-Only Network Policy, Private `TermuxResultReceiver`, Termux Diff/Revert & CameraX Rotation Fix**.
 - **Real Biometric Approval Gate, Live Termux Streaming, Grounded Memory & DB v3 Persistence** (chat attachment cards + Marketplace rollback snapshots).
-- **Hands-Free Cross-App Wake-Word Voice** (`Hey Rose`, `Hey Jarvis`, `Hey Friday`, `Hey Ultron`) with smooth manual mic handoff, 15s follow-up window, core-colored floating overlay pill, and persistent notification Pause/Stop controls.
+- **Hands-Free Cross-App Wake-Word Voice** (`Hey Rose`, `Hey Jarvis`, `Hey Friday`, `Hey Ultron`) with 15s follow-up window, core-colored floating overlay pill, and persistent notification Pause/Stop controls.
 - **Live Progress Stream + Interrupt & Mid-Task Steering** with `STOP` and unlocked input/mic while tasks run.
 - **Real File Creation + Auto-Extraction + Sandboxed Live HTML Preview** (Mobile/Desktop + Code/Preview + Reload + Copy + `Downloads/ROSE/` export + JS error console banner).
 - **96-Particle Swirling HUD**, **3 Core Agents + 10 Departments / 100 Sub-Agents**, **2D Blueprint Office**, **3D Neural Galaxy**, **CameraX Vision AI**, and **Proactive Whisper Pill**.
-- **Cloud AI Connection (Zero Ollama)**: 1-tap **Smart Connect** for **OpenRouter** (`openrouter/free`), **Google Gemini** (`gemini-helium`), **Groq** (`openai/gpt-oss-120b`), **NVIDIA NIM**, and **Custom OpenAI-compatible** APIs.
+- **Cloud AI Connection (Zero Ollama)**: 1-tap **Smart Connect** for **OpenRouter** (`openrouter/free`), **Google Gemini** (`gemini-helium`), **Groq** (`openai/gpt-oss-120b`), **NVIDIA NIM**, and **Custom OpenAI-compatible** APIs (direct, non-preachy assistant tone; model choice remains open to any provider-supported API model).
 
 ---
 

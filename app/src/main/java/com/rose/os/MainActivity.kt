@@ -208,7 +208,12 @@ private fun RoseOsShell(
     var previewStatus by remember { mutableStateOf<String?>(null) }
 
     var nextId by remember { mutableLongStateOf(2L) }
+    var guestSessionStartId by remember { mutableLongStateOf(Long.MAX_VALUE) }
     val chatEntries = remember { mutableStateListOf<UiChatEntry>() }
+
+    LaunchedEffect(isGuestLocked) {
+        guestSessionStartId = if (isGuestLocked) nextId else Long.MAX_VALUE
+    }
 
     LaunchedEffect(workspaceRev) {
         workspaceFiles = withContext(Dispatchers.IO) { app.workspaceStore.listFiles() }
@@ -506,8 +511,8 @@ private fun RoseOsShell(
                     id = 1L,
                     fromUser = false,
                     agentId = CoreAgentId.ROSE,
-                    title = "ROSE OS · SENTINEL v6.0",
-                    text = "Welcome back, $welcomeName. SENTINEL v6.0 is live: enforced Guest Lock, HTTPS-only network policy, private Termux callback, portable no-secret JSON backup/restore, Termux diff & revert controls, CameraX rotation fix, and refreshed Studio lifecycle.",
+                    title = "ROSE OS · AEGIS v7.0",
+                    text = "Welcome back, $welcomeName. AEGIS v7.0 is live: closed guest tool/context bypasses inside AgenticToolLoop & fast-path, isolated Guest Mode chat, per-guest capability chips, Android SAF .json backup Save/Load, queued first-TTS & enrollment mic handoff, 1024dp Desktop Preview, scroll_back, and Marketplace MCP auditing.",
                     badge = "ONLINE",
                     animateTyping = true
                 )
@@ -612,7 +617,20 @@ private fun RoseOsShell(
                         selectedCore = selectedCore,
                         onSelectCore = { selectedCore = it },
                         activeUser = effectiveUser,
-                        chatEntries = chatEntries,
+                        chatEntries = if (isGuestLocked) {
+                            listOf(
+                                UiChatEntry(
+                                    id = -1L,
+                                    fromUser = false,
+                                    agentId = CoreAgentId.ULTRON,
+                                    title = "GUEST MODE · ISOLATED SESSION",
+                                    text = "Owner chat history, private files, notifications, memory, and Termux tools are hidden and blocked until the owner unlocks with Biometric/PIN.",
+                                    badge = "LOCKED"
+                                )
+                            ) + chatEntries.filter { it.id >= guestSessionStartId }
+                        } else {
+                            chatEntries
+                        },
                         activeTask = activeTask,
                         isBusy = isBusy,
                         isListening = isListening,
@@ -627,8 +645,10 @@ private fun RoseOsShell(
                         },
                         onToggleWakeService = onToggleVoiceService,
                         onClearChat = {
-                            chatEntries.clear()
-                            scope.launch(Dispatchers.IO) { app.db.clearChatMessages() }
+                            if (!isGuestLocked) {
+                                chatEntries.clear()
+                                scope.launch(Dispatchers.IO) { app.db.clearChatMessages() }
+                            }
                         },
                         activeProvider = activeProvider,
                         readyProviders = readyProviders,
@@ -740,7 +760,8 @@ private fun RoseOsShell(
                                     githubClient = app.githubClient,
                                     mcpClient = app.mcpClient,
                                     onPersist = { scope.launch(Dispatchers.IO) { app.persistMarketplace() } },
-                                    onPersistSnapshots = { scope.launch(Dispatchers.IO) { app.persistMarketplaceSnapshots() } }
+                                    onPersistSnapshots = { scope.launch(Dispatchers.IO) { app.persistMarketplaceSnapshots() } },
+                                    onDeleteEntry = { id -> scope.launch(Dispatchers.IO) { app.db.deleteExtension(id) } }
                                 )
                             }
                         }

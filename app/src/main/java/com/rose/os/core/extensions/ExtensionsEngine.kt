@@ -207,6 +207,13 @@ class CapabilityMarketplaceStore(seedDefaults: Boolean = true) {
 
     fun get(id: String): ExtensionEntry? = synchronized(lock) { entries[id] }
 
+    fun remove(id: String): Boolean = synchronized(lock) {
+        val removed = entries.remove(id) ?: return false
+        history.add(LifecycleHistoryEvent(id, removed.status, ExtensionStatus.DISABLED, "Removed from library"))
+        publishLocked()
+        true
+    }
+
     fun listAll(): List<ExtensionEntry> = synchronized(lock) { entries.values.toList() }
 
     fun replaceAll(saved: List<ExtensionEntry>) {

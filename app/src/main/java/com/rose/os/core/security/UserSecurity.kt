@@ -47,6 +47,20 @@ class PermissionPolicy {
             capability == RoseCapability.SECURITY_SETTINGS
     }
 
+    fun capabilityForTool(toolName: String): RoseCapability = when (toolName.trim().lowercase()) {
+        "open_app" -> RoseCapability.OPEN_APPS
+        "read_screen", "tap_element", "scroll_screen", "scroll_back", "type_text", "press_back", "press_home" ->
+            RoseCapability.SCREEN_CONTROL
+        "file_write", "file_read", "file_list", "preview_html",
+        "notifications_read", "clipboard_read", "clipboard_write",
+        "remember_fact", "recall_memory", "learned_apps" -> RoseCapability.SYSTEM_FILES
+        "github_search" -> RoseCapability.WEB_RESEARCH
+        "create_skill" -> RoseCapability.INSTALL_EXTERNAL_TOOL
+        "termux_run" -> RoseCapability.SELF_EDIT_CODE
+        "camera_vision" -> RoseCapability.CAMERA_VISION
+        else -> RoseCapability.CHAT
+    }
+
     fun stylePromptFor(user: UserProfile): String {
         return when (user.role) {
             AccessLevel.OWNER ->

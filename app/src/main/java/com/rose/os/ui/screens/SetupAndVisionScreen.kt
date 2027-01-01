@@ -170,6 +170,52 @@ fun SetupAndVisionScreen(
         statusNote = "Permissions updated."
     }
 
+    val safExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = RoseBackupCodec.encode(app.db.exportBackupBundle(app.marketplace.listAll()))
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        } ?: error("Could not open selected file for writing.")
+                        "Saved backup file (${json.length} chars, no API keys included)."
+                    }.getOrElse { "File export failed: ${it.message}" }
+                }
+                statusNote = msg
+            }
+        }
+    }
+
+    val safImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            ?: error("Could not read selected file.")
+                        val bundle = RoseBackupCodec.decode(raw).getOrThrow()
+                        val summary = app.db.importBackupBundle(bundle)
+                        val exts = app.db.listExtensions()
+                        if (exts.isNotEmpty()) app.marketplace.replaceAll(exts)
+                        app.selfImprovement.replaceAll(app.db.listLessons(limit = 200))
+                        app.db.logSecurityEvent("BACKUP_RESTORE", "SAF: ${summary.take(110)}")
+                        summary
+                    }
+                }
+                statusNote = outcome.fold(
+                    onSuccess = { it },
+                    onFailure = { "Restore rejected: ${it.message}" }
+                )
+                tick++
+            }
+        }
+    }
+
     var users by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
     var learnedApps by remember { mutableStateOf<List<LearnedAppStructure>>(emptyList()) }
     var memories by remember { mutableStateOf<List<MemoryRecord>>(emptyList()) }
@@ -691,6 +737,48 @@ fun SetupAndVisionScreen(
                                                         }
                                                     }
                                                 }
+                                                if (user.id != "owner-raza") {
+                                                    val toggleableCaps = listOf(
+                                                        RoseCapability.OPEN_APPS to "Apps",
+                                                        RoseCapability.WEB_RESEARCH to "Research",
+                                                        RoseCapability.CAMERA_VISION to "Camera",
+                                                        RoseCapability.SCREEN_CONTROL to "Screen",
+                                                        RoseCapability.SYSTEM_FILES to "Files/Mem"
+                                                    )
+                                                    LazyRow(
+                                                        modifier = Modifier.padding(top = 4.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        items(toggleableCaps) { (cap, shortLabel) ->
+                                                            val enabled = cap in user.grantedCapabilities
+                                                            Text(
+                                                                if (enabled) "✓ $shortLabel" else shortLabel,
+                                                                color = if (enabled) Color.White else RoseColors.TextMuted,
+                                                                fontSize = 9.sp,
+                                                                fontWeight = if (enabled) FontWeight.Bold else FontWeight.Normal,
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(9.dp))
+                                                                    .background(if (enabled) RoseColors.Success.copy(alpha = 0.25f) else RoseColors.Void)
+                                                                    .border(0.8.dp, if (enabled) RoseColors.Success else RoseColors.GlassBorder, RoundedCornerShape(9.dp))
+                                                                    .clickable {
+                                                                        val nextCaps = if (enabled) {
+                                                                            user.grantedCapabilities - cap
+                                                                        } else {
+                                                                            user.grantedCapabilities + cap
+                                                                        }
+                                                                        val updated = user.copy(grantedCapabilities = nextCaps)
+                                                                        scope.launch {
+                                                                            withContext(Dispatchers.IO) { app.db.upsertUser(updated) }
+                                                                            if (activeUser.id == updated.id) onActiveUserChanged(updated)
+                                                                            statusNote = "${if (enabled) "Revoked" else "Granted"} $shortLabel for ${user.displayName}."
+                                                                            tick++
+                                                                        }
+                                                                    }
+                                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -815,7 +903,15 @@ fun SetupAndVisionScreen(
                                         lineHeight = 14.sp
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        StudioBtn("Export JSON", RoseColors.Success) {
+                                        StudioBtn("Save File…", RoseColors.Success) {
+                                            safExportLauncher.launch("rose-backup.json")
+                                        }
+                                        StudioBtn("Load File…", RoseColors.JarvisGold) {
+                                            safImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StudioBtn("Downloads", RoseColors.Success) {
                                             scope.launch {
                                                 val msg = withContext(Dispatchers.IO) {
                                                     val bundle = app.db.exportBackupBundle(app.marketplace.listAll())
@@ -837,7 +933,7 @@ fun SetupAndVisionScreen(
                                                 tick++
                                             }
                                         }
-                                        StudioBtn("Copy Backup", RoseColors.FridayCyan) {
+                                        StudioBtn("Copy JSON", RoseColors.FridayCyan) {
                                             scope.launch {
                                                 val json = withContext(Dispatchers.IO) {
                                                     RoseBackupCodec.encode(app.db.exportBackupBundle(app.marketplace.listAll()))

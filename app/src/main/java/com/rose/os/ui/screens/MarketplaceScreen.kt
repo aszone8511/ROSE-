@@ -57,7 +57,8 @@ fun MarketplaceScreen(
     githubClient: GitHubRepoClient,
     mcpClient: McpJsonRpcClient,
     onPersist: () -> Unit,
-    onPersistSnapshots: () -> Unit = {}
+    onPersistSnapshots: () -> Unit = {},
+    onDeleteEntry: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(MarketTab.LIBRARY) }
@@ -167,23 +168,26 @@ fun MarketplaceScreen(
                                 scope.launch {
                                     val tools = mcpClient.listTools(mcpEndpoint.trim())
                                     if (tools.isNotEmpty()) {
+                                        val toolDesc = "Tools: ${tools.joinToString { it.name }}"
+                                        val mcpAudit = SecurityAuditor.audit(mcpEndpoint.trim(), "External MCP", toolDesc)
                                         marketplace.upsert(
                                             ExtensionEntry(
-                                                id = "mcp-${mcpEndpoint.hashCode()}",
+                                                id = "mcp-${mcpEndpoint.trim().hashCode()}",
                                                 name = mcpEndpoint.trim().removePrefix("http://").removePrefix("https://"),
                                                 kind = ExtensionKind.MCP_SERVER,
                                                 sourceUrl = mcpEndpoint.trim(),
                                                 departmentIds = setOf("engineering", "automation"),
                                                 version = "jsonrpc-2.0",
-                                                status = ExtensionStatus.TESTED,
+                                                status = ExtensionStatus.ANALYZED,
                                                 license = "External MCP",
                                                 isFreeOpenSource = true,
-                                                description = "Tools: ${tools.joinToString { it.name }}",
-                                                lastMessage = "Verified ${tools.size} tool(s)"
+                                                description = toolDesc,
+                                                securityReport = mcpAudit,
+                                                lastMessage = "Discovered ${tools.size} tool(s) — review before activating"
                                             )
                                         )
                                         onPersist()
-                                        statusBanner = "MCP verified! Found ${tools.size} tool(s)."
+                                        statusBanner = "MCP audited! Found ${tools.size} tool(s) (saved as ANALYZED)."
                                         activeTab = MarketTab.LIBRARY
                                     } else {
                                         statusBanner = "No MCP tools returned (endpoint unreachable)."
@@ -203,7 +207,7 @@ fun MarketplaceScreen(
                         RoseHudInput(newSkillName, { newSkillName = it }, "Skill name (e.g. study-planner)", RoseColors.RosePrimary)
                         RoseHudInput(newSkillDesc, { newSkillDesc = it }, "What this skill teaches ROSE to do", RoseColors.RosePrimary)
                         HudBtn("Create & Validate", RoseColors.RosePrimary, enabled = newSkillName.isNotBlank() && newSkillDesc.isNotBlank()) {
-                            val slug = newSkillName.trim().lowercase().replace(" ", "-")
+                            val slug = newSkillName.trim().lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "custom-skill" }
                             val md = AgentSkillParser.generate(slug, newSkillDesc.trim(), listOf("Gather context", "Execute verified step", "Report to ULTRON"))
                             if (AgentSkillParser.parse(md) != null) {
                                 marketplace.upsert(
@@ -299,11 +303,19 @@ fun MarketplaceScreen(
                                     Text("⚠ $finding", color = RoseColors.Warning, fontSize = 10.sp)
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Depts: ${entry.departmentIds.joinToString()}", color = RoseColors.TextMuted, fontSize = 9.sp)
-                                    HudBtn("→ ${nextStatus.label}", statusColor) {
-                                        marketplace.transition(entry.id, nextStatus, "Owner updated")
-                                        onPersist()
-                                        statusBanner = "${entry.name} → ${nextStatus.label} (saved)"
+                                    Text("Depts: ${entry.departmentIds.joinToString()}", color = RoseColors.TextMuted, fontSize = 9.sp, modifier = Modifier.weight(1f))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        HudBtn("Remove", RoseColors.UltronCrimson) {
+                                            if (marketplace.remove(entry.id)) {
+                                                onDeleteEntry(entry.id)
+                                                statusBanner = "Removed ${entry.name}."
+                                            }
+                                        }
+                                        HudBtn("→ ${nextStatus.label}", statusColor) {
+                                            marketplace.transition(entry.id, nextStatus, "Owner updated")
+                                            onPersist()
+                                            statusBanner = "${entry.name} → ${nextStatus.label} (saved)"
+                                        }
                                     }
                                 }
                             }

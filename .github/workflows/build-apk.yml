@@ -48,8 +48,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3.1.1
         with:
-          tag_name: v6.0.0-sentinel1
-          name: "ROSE OS v6.0.0-sentinel1 — SENTINEL Edition (Direct APK)"
-          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed! New in SENTINEL v6.0: Enforced Guest Lock across Home, Talk, Wake, Camera, Notifications, Voice & Memory (with Owner BiometricPrompt unlock); private TermuxResultReceiver (exported=false) & HTTPS-only network_security_config (cleartext restricted to localhost MCP); 6 unused permissions removed; portable no-secret JSON Backup/Restore (Export JSON, Copy, Restore Clipboard) with non-owner role clamp; Termux Status & Diff + Revert buttons routed through ULTRON's biometric gate; CameraX rotation fix & bitmap recycling; ON_RESUME permission/bridge refresh & async Dispatchers.IO Studio loading; delete controls for memories, learned apps & guests + sanitized guest IDs; self-editing & notification listener hardening; upgraded GitHub Actions workflow."
+          tag_name: v7.0.0-aegis1
+          name: "ROSE OS v7.0.0-aegis1 — AEGIS Edition (Direct APK)"
+          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed! New in AEGIS v7.0: Closed guest privilege bypasses in AgenticToolLoop, fast-path tools, prompt context injection & auto-saved file writes via centralized PermissionPolicy.capabilityForTool; isolated Guest Mode chat feed (owner history preserved & hidden, Clear Chat blocked); per-guest capability toggle chips (Apps, Research, Camera, Screen, Files/Mem) in Studio → Voice; Android SAF file picker Save File / Load File for no-secret JSON backups; queued first-TTS utterance, AudioRecord wake-mic pause/resume handoff & guest-safe wake greeting; true 1024dp horizontally scrollable Desktop Preview; canonical path checks across WorkspaceFileStore; scroll_back & enabled-only accessibility clicks + spaced JSON tool parsing; MCP SecurityAuditor + Marketplace Remove; ApplySharedPref lint cleanup."
           files: ROSE-OS-latest.apk
           make_latest: true
