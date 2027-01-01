@@ -562,10 +562,10 @@ class RoseVoiceService : Service() {
     }
 
     private fun colorForCore(core: CoreAgentId): Int = when (core) {
-        CoreAgentId.ROSE -> AndroidColor.parseColor("#F43F5E")
-        CoreAgentId.FRIDAY -> AndroidColor.parseColor("#38BDF8")
-        CoreAgentId.JARVIS -> AndroidColor.parseColor("#F59E0B")
-        CoreAgentId.ULTRON -> AndroidColor.parseColor("#EF4444")
+        CoreAgentId.ROSE -> AndroidColor.parseColor("#FF3D81")
+        CoreAgentId.FRIDAY -> AndroidColor.parseColor("#00D9FF")
+        CoreAgentId.JARVIS -> AndroidColor.parseColor("#FFB820")
+        CoreAgentId.ULTRON -> AndroidColor.parseColor("#FF314F")
     }
 
     @SuppressLint("SetTextI18n")
@@ -577,8 +577,8 @@ class RoseVoiceService : Service() {
                 val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as WindowManager).also { windowManager = it }
                 if (overlayView == null) {
                     val bg = GradientDrawable().apply {
-                        setColor(AndroidColor.argb(238, 6, 11, 22))
-                        cornerRadius = 42f
+                        setColor(AndroidColor.argb(242, 10, 16, 32))
+                        cornerRadius = 46f
                         setStroke(3, accent)
                     }
                     overlayBackground = bg

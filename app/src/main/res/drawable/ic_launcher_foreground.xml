@@ -3,31 +3,64 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer orbital ring -->
+    <!-- Subtle obsidian backing halo -->
+    <path
+        android:fillColor="#0D1426"
+        android:pathData="M54,14 A40,40 0 1,1 53.9,14 Z" />
+    <!-- Outer calibrated orbital compass -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,18 A36,36 0 1,1 53.9,18 Z"
-        android:strokeWidth="2.5"
-        android:strokeColor="#FF4D8D" />
-    <!-- Inner broken tactical ring -->
+        android:pathData="M54,17 A37,37 0 1,1 53.9,17 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#38A8BFE8" />
+    <!-- Primary ROSE magenta arc -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,28 A26,26 0 1,1 32,68"
-        android:strokeWidth="2"
-        android:strokeColor="#00E5FF"
+        android:pathData="M54,21 A33,33 0 0,1 86,61"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FF3D81"
         android:strokeLineCap="round" />
-    <!-- Core arc ring -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,36 A18,18 0 1,0 71,49"
+        android:pathData="M54,87 A33,33 0 0,1 22,47"
+        android:strokeWidth="2.4"
+        android:strokeColor="#AAFF3D81"
+        android:strokeLineCap="round" />
+    <!-- FRIDAY cyan tactical ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,34 A29,29 0 0,1 78,35"
+        android:strokeWidth="2.2"
+        android:strokeColor="#00D9FF"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M75,74 A29,29 0 0,1 31,73"
         android:strokeWidth="1.8"
-        android:strokeColor="#FFB300"
+        android:strokeColor="#9900D9FF"
         android:strokeLineCap="round" />
-    <!-- Glowing center core -->
+    <!-- JARVIS gold inner triad ring -->
     <path
-        android:fillColor="#FF4D8D"
-        android:pathData="M54,44 A10,10 0 1,1 53.9,44 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M54,34 A20,20 0 1,0 73,57"
+        android:strokeWidth="2.2"
+        android:strokeColor="#FFB820"
+        android:strokeLineCap="round" />
+    <!-- Cardinal reticle ticks -->
     <path
-        android:fillColor="#FFE4EF"
-        android:pathData="M54,49 A5,5 0 1,1 53.9,49 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M54,13 L54,19 M54,89 L54,95 M13,54 L19,54 M89,54 L95,54"
+        android:strokeWidth="1.8"
+        android:strokeColor="#A6F4FF"
+        android:strokeLineCap="round" />
+    <!-- Plasma core layers -->
+    <path
+        android:fillColor="#33FF3D81"
+        android:pathData="M54,38 A16,16 0 1,1 53.9,38 Z" />
+    <path
+        android:fillColor="#FF3D81"
+        android:pathData="M54,43 A11,11 0 1,1 53.9,43 Z" />
+    <path
+        android:fillColor="#FFE3EF"
+        android:pathData="M54,48 A6,6 0 1,1 53.9,48 Z" />
 </vector>

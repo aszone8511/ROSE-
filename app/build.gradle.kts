@@ -12,8 +12,8 @@ android {
         applicationId = "com.rose.os"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "7.0.0-aegis1"
+        versionCode = 9
+        versionName = "8.0.0-nova1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

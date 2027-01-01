@@ -1,4 +1,4 @@
-# ROSE OS — Beginner Setup Guide (`v7.0.0-aegis1`)
+# ROSE OS — Beginner Setup Guide (`v8.0.0-nova1`)
 
 Welcome, Raza! This guide takes 2 minutes directly on your Android phone (zero laptop, \$0 budget).
 
@@ -60,10 +60,11 @@ After ROSE finishes speaking, you have a **15-second follow-up window** to keep 
 
 ## Step 5: Explore More
 
+- **On-Device Diagnostics Checklist:** `Studio → Phone → ON-DEVICE DIAGNOSTICS` lets you run real checks on your phone (Accessibility UI snapshot, TTS speech test, Wake Mic/Overlay, and Termux `RUN_COMMAND` ping).
 - **Camera Vision AI:** `Studio → Phone → CAMERA VISION AI → Open → Analyze Scene` (now automatically rotates upright!)
 - **Guest Lock Mode & Per-Guest Permissions:** Tap `Lock Overlay → Guest Mode` when handing your phone to someone — owner chat history, private files, notifications, memory, camera, voice profiles & Termux stay hidden and blocked until you verify with fingerprint/PIN. Customize trusted guests anytime with the **Apps / Research / Camera / Screen / Files/Mem** toggle chips in `Studio → Voice`.
 - **Portable Backup (No Secrets):** `Studio → Memory → PORTABLE BACKUP` includes **`Save File…`** / **`Load File…`** (Android file picker) plus `Downloads`, `Copy JSON`, and `Restore Clip` without ever exporting API keys.
-- **Termux Diff & Revert:** `Studio → Memory → TERMUX SAFE SELF-EDIT BRANCH` includes one-tap **Status & Diff** and **Revert Changes** (both gated by **ULTRON** biometric/PIN approval).
-- **2D Blueprint Office:** Say **`Open the office`**, tap any bay, and tap **`Send Task →`**
-- **3D Neural Galaxy:** Say **`Show me the whole structure`**, check live status pills & tap department focus chips
-- **Orb Home Launcher:** Tap the orb to spin real app icons · **Hold the orb** for instant voice · Set ROSE as Home App in `Studio → Phone → Set Home App`
+- **Termux Diff & Revert:** `Studio → Memory → TERMUX SAFE SELF-EDIT BRANCH` includes one-tap **Status & Diff** and **Revert** (both gated by **ULTRON** biometric/PIN approval).
+- **2D Blueprint Office v2:** Say **`Open the office`**, watch live routing across the Core Command Bridge (`ROSE`, `FRIDAY`, `JARVIS`, `ULTRON`), tap any bay, and tap **`Send Task`**.
+- **3D Neural Galaxy v2:** Say **`Show me the whole structure`**, check live KPI tiles, tap department focus chips, or tap **`Reset`**.
+- **Orb Home Launcher & Adaptive Navigation:** Tap the orb to bloom apps along the calibrated orbital ring · **Hold the orb** for instant voice · On tablets or landscape screens, navigation automatically shifts to a sleek side rail. Set ROSE as Home App in `Studio → Phone → Home App`.

@@ -8,6 +8,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,15 +23,30 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +65,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rose.os.ui.theme.RoseColors
 
+private enum class PreviewTab(val label: String) {
+    RENDER("Live"),
+    CODE("Source")
+}
+
+private enum class ViewportMode(val label: String) {
+    MOBILE("Mobile"),
+    DESKTOP("1024px")
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun HtmlPreviewOverlay(
@@ -60,13 +86,14 @@ fun HtmlPreviewOverlay(
     statusNote: String? = null
 ) {
     val context = LocalContext.current
-    var showCode by remember { mutableStateOf(false) }
-    var desktopMode by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf(PreviewTab.RENDER) }
+    var viewportMode by remember { mutableStateOf(ViewportMode.MOBILE) }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var jsError by remember(filePath, htmlContent, reloadNonce) { mutableStateOf<String?>(null) }
+    var consoleOpen by remember { mutableStateOf(false) }
+    val consoleErrors = remember(filePath, htmlContent, reloadNonce) { mutableStateListOf<String>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    DisposableEffect(showCode) {
+    DisposableEffect(activeTab) {
         onDispose {
             runCatching {
                 webViewRef?.stopLoading()
@@ -83,83 +110,213 @@ fun HtmlPreviewOverlay(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xF8020408))
-                .padding(horizontal = 10.dp, vertical = 12.dp)
+                .background(Color(0xF8020409))
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Browser-chrome control frame
             GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("LIVE PREVIEW", color = RoseColors.FridayCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
-                            Text(filePath, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Monospace)
+                        // Subtle window beacon dots
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(RoseColors.UltronCrimson.copy(alpha = 0.85f)))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(RoseColors.JarvisGold.copy(alpha = 0.85f)))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(RoseColors.Success.copy(alpha = 0.85f)))
                         }
-                        PreviewBtn("Close", RoseColors.UltronCrimson) { onDismiss() }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        PreviewBtn(if (showCode) "Preview" else "Code", RoseColors.RosePrimary) { showCode = !showCode }
-                        if (!showCode) {
-                            PreviewBtn(if (desktopMode) "Mobile" else "Desktop", RoseColors.JarvisGold) { desktopMode = !desktopMode }
-                            PreviewBtn("Reload", RoseColors.FridayCyan) {
-                                jsError = null
-                                reloadNonce++
-                            }
-                        }
-                        PreviewBtn("Copy", RoseColors.FridayCyan) { onCopyCode(htmlContent) }
-                        PreviewBtn("↓ Downloads", RoseColors.Success) { onExportDownloads(filePath) }
-                    }
-                    if (!statusNote.isNullOrBlank()) {
-                        Text(statusNote, color = RoseColors.Success, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                    }
-                    jsError?.let { err ->
+                        // Path address bar
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(RoseColors.UltronCrimson.copy(alpha = 0.22f))
-                                .border(0.8.dp, RoseColors.UltronCrimson.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                                .clickable { jsError = null }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(RoseColors.Void.copy(alpha = 0.8f))
+                                .border(0.75.dp, RoseColors.GlassBorder, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Text("JS: $err", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("✕", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
+                            Icon(
+                                imageVector = if (activeTab == PreviewTab.RENDER) Icons.Rounded.Visibility else Icons.Rounded.Code,
+                                contentDescription = null,
+                                tint = RoseColors.FridayCyan,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "sandbox://$filePath",
+                                color = RoseColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        RoseActionButton(
+                            label = "",
+                            accent = RoseColors.UltronCrimson,
+                            icon = Icons.Rounded.Close,
+                            variant = RoseButtonVariant.DANGER,
+                            compact = true,
+                            onClick = onDismiss
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RoseSegmentedBar(
+                            items = PreviewTab.entries,
+                            selectedItem = activeTab,
+                            labelFor = { it.label },
+                            accentFor = { if (it == PreviewTab.RENDER) RoseColors.FridayCyan else RoseColors.RosePrimary },
+                            onSelect = { activeTab = it },
+                            modifier = Modifier.weight(1.1f)
+                        )
+                        if (activeTab == PreviewTab.RENDER) {
+                            RoseSegmentedBar(
+                                items = ViewportMode.entries,
+                                selectedItem = viewportMode,
+                                labelFor = { it.label },
+                                accentFor = { RoseColors.JarvisGold },
+                                onSelect = { viewportMode = it },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (activeTab == PreviewTab.RENDER) {
+                            RoseActionButton("Reload", RoseColors.FridayCyan, icon = Icons.Rounded.Refresh, compact = true, onClick = {
+                                consoleErrors.clear()
+                                reloadNonce++
+                            })
+                            RoseActionButton(
+                                label = "Console${if (consoleErrors.isNotEmpty()) " (${consoleErrors.size})" else ""}",
+                                accent = if (consoleErrors.isNotEmpty()) RoseColors.UltronCrimson else RoseColors.TextMuted,
+                                icon = Icons.Rounded.BugReport,
+                                variant = if (consoleErrors.isNotEmpty()) RoseButtonVariant.DANGER else RoseButtonVariant.OUTLINE,
+                                compact = true,
+                                onClick = { consoleOpen = !consoleOpen }
+                            )
+                        }
+                        RoseActionButton("Copy", RoseColors.FridayCyan, icon = Icons.Rounded.ContentCopy, compact = true, onClick = { onCopyCode(htmlContent) })
+                        RoseActionButton("Downloads", RoseColors.Success, icon = Icons.Rounded.Download, compact = true, onClick = { onExportDownloads(filePath) })
+                        if (viewportMode == ViewportMode.DESKTOP && activeTab == PreviewTab.RENDER) {
+                            Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = RoseColors.JarvisGold, modifier = Modifier.size(14.dp))
+                        } else if (activeTab == PreviewTab.RENDER) {
+                            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = RoseColors.TextMuted, modifier = Modifier.size(14.dp))
+                        }
+                    }
+
+                    if (!statusNote.isNullOrBlank()) {
+                        Text(statusNote, color = RoseColors.Success, style = MaterialTheme.typography.labelSmall)
+                    }
+
+                    AnimatedVisibility(visible = consoleOpen || (consoleErrors.isNotEmpty() && activeTab == PreviewTab.RENDER)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0A060A))
+                                .border(
+                                    0.8.dp,
+                                    (if (consoleErrors.isNotEmpty()) RoseColors.UltronCrimson else RoseColors.GlassBorder).copy(alpha = 0.65f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "JS CONSOLE (${consoleErrors.size} ERRORS)",
+                                    color = if (consoleErrors.isNotEmpty()) RoseColors.Danger else RoseColors.TextMuted,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                if (consoleErrors.isNotEmpty()) {
+                                    Text(
+                                        "Clear",
+                                        color = RoseColors.TextMuted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.clickable { consoleErrors.clear(); consoleOpen = false }
+                                    )
+                                }
+                            }
+                            if (consoleErrors.isEmpty()) {
+                                Text("No JavaScript errors logged.", color = RoseColors.Success, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            } else {
+                                consoleErrors.takeLast(5).forEach { err ->
+                                    Text("• $err", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-
+            // Viewport surface
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .border(1.dp, RoseColors.FridayCyan.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                    .background(if (showCode) Color(0xFF050811) else Color.White),
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(0.95.dp, RoseColors.FridayCyan.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .background(if (activeTab == PreviewTab.CODE) Color(0xFF050811) else Color.White),
                 contentAlignment = Alignment.TopCenter
             ) {
-                if (showCode) {
+                if (activeTab == PreviewTab.CODE) {
                     val vScroll = rememberScrollState()
                     val hScroll = rememberScrollState()
-                    Text(
-                        text = htmlContent,
-                        color = Color(0xFFE2E8F0),
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 16.sp,
+                    val numberedLines = remember(htmlContent) { htmlContent.lines() }
+                    Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(vScroll)
-                            .horizontalScroll(hScroll)
-                            .padding(12.dp)
-                    )
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .background(RoseColors.Surface1.copy(alpha = 0.7f))
+                                .padding(horizontal = 8.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            numberedLines.forEachIndexed { idx, _ ->
+                                Text(
+                                    text = "${idx + 1}",
+                                    color = RoseColors.TextDim,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 16.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = htmlContent,
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(hScroll)
+                                .padding(end = 12.dp)
+                        )
+                    }
                 } else {
+                    val desktop = viewportMode == ViewportMode.DESKTOP
                     val webViewBlock: @Composable (Modifier) -> Unit = { mod ->
                         AndroidView(
                             modifier = mod,
@@ -169,12 +326,16 @@ fun HtmlPreviewOverlay(
                                     settings.domStorageEnabled = true
                                     settings.allowFileAccess = false
                                     settings.allowContentAccess = false
-                                    settings.useWideViewPort = desktopMode
-                                    settings.loadWithOverviewMode = desktopMode
+                                    settings.useWideViewPort = desktop
+                                    settings.loadWithOverviewMode = desktop
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                                             if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                                jsError = "${consoleMessage.message()} (line ${consoleMessage.lineNumber()})"
+                                                val msg = "${consoleMessage.message()} (line ${consoleMessage.lineNumber()})"
+                                                if (consoleErrors.lastOrNull() != msg) {
+                                                    consoleErrors.add(msg)
+                                                    if (consoleErrors.size > 20) consoleErrors.removeAt(0)
+                                                }
                                             }
                                             return true
                                         }
@@ -196,9 +357,9 @@ fun HtmlPreviewOverlay(
                                 }
                             },
                             update = { webView ->
-                                webView.settings.useWideViewPort = desktopMode
-                                webView.settings.loadWithOverviewMode = desktopMode
-                                val tagKey = "${filePath}#${htmlContent.hashCode()}#${reloadNonce}#${desktopMode}"
+                                webView.settings.useWideViewPort = desktop
+                                webView.settings.loadWithOverviewMode = desktop
+                                val tagKey = "${filePath}#${htmlContent.hashCode()}#${reloadNonce}#${desktop}"
                                 if (webView.tag != tagKey) {
                                     webView.tag = tagKey
                                     webView.loadDataWithBaseURL("about:blank", htmlContent, "text/html", "UTF-8", null)
@@ -206,7 +367,7 @@ fun HtmlPreviewOverlay(
                             }
                         )
                     }
-                    if (desktopMode) {
+                    if (desktop) {
                         Box(modifier = Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
                             webViewBlock(Modifier.width(1024.dp).fillMaxHeight())
                         }
@@ -217,20 +378,4 @@ fun HtmlPreviewOverlay(
             }
         }
     }
-}
-
-@Composable
-private fun PreviewBtn(label: String, color: Color, onClick: () -> Unit) {
-    Text(
-        label,
-        color = Color.White,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(color.copy(alpha = 0.24f))
-            .border(0.8.dp, color.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-    )
 }

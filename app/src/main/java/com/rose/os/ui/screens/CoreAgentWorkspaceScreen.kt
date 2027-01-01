@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,22 +16,37 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,12 +74,17 @@ import com.rose.os.core.ai.AiProviderConfig
 import com.rose.os.core.orchestrator.TaskRunState
 import com.rose.os.core.orchestrator.TaskStepStatus
 import com.rose.os.core.security.UserProfile
+import com.rose.os.core.ui.RoseFormatters
 import com.rose.os.platform.workspace.WorkspaceFileInfo
 import com.rose.os.ui.components.AnimatedCoreOrb
 import com.rose.os.ui.components.GlassCard
 import com.rose.os.ui.components.LuminousBadge
+import com.rose.os.ui.components.RoseActionButton
+import com.rose.os.ui.components.RoseButtonVariant
+import com.rose.os.ui.components.RoseChip
+import com.rose.os.ui.components.RoseEmptyState
 import com.rose.os.ui.components.RoseHudInput
-import com.rose.os.ui.components.StreamingTypewriterText
+import com.rose.os.ui.components.RoseMarkdownText
 import com.rose.os.ui.components.VoiceWaveformBar
 import com.rose.os.ui.theme.RoseColors
 import kotlinx.coroutines.delay
@@ -99,6 +120,7 @@ fun CoreAgentWorkspaceScreen(
     onToggleSpeak: () -> Unit,
     onToggleWakeService: () -> Unit,
     onClearChat: () -> Unit,
+    onCopyText: (String) -> Unit = {},
     activeProvider: AiProviderConfig?,
     readyProviders: List<AiProviderConfig>,
     onSwitchProvider: (String) -> Unit,
@@ -115,6 +137,7 @@ fun CoreAgentWorkspaceScreen(
     var input by remember { mutableStateOf("") }
     var showProviderPicker by remember { mutableStateOf(false) }
     var showFilesSheet by remember { mutableStateOf(false) }
+    var copiedId by remember { mutableStateOf<Long?>(null) }
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val profile = registry.coreAgent(selectedCore)
@@ -124,7 +147,13 @@ fun CoreAgentWorkspaceScreen(
     LaunchedEffect(activeTask?.runId) {
         while (activeTask != null) {
             nowMs = System.currentTimeMillis()
-            delay(300)
+            delay(1000)
+        }
+    }
+    LaunchedEffect(copiedId) {
+        if (copiedId != null) {
+            delay(1500)
+            copiedId = null
         }
     }
 
@@ -145,9 +174,9 @@ fun CoreAgentWorkspaceScreen(
             .fillMaxSize()
             .imePadding()
             .padding(horizontal = 14.dp, vertical = 10.dp)
-            .padding(bottom = 76.dp)
+            .padding(bottom = 84.dp)
     ) {
-        // Core Agent identity tabs + Wake toggle + voice reply toggle
+        // Core Agent selector + Workspace actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -155,52 +184,54 @@ fun CoreAgentWorkspaceScreen(
         ) {
             LazyRow(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(CoreAgentId.entries) { core ->
-                    val isSelected = core == selectedCore
                     val cColor = RoseColors.accentFor(core)
-                    Text(
-                        text = core.name,
-                        color = if (isSelected) Color.White else RoseColors.TextMuted,
-                        fontSize = 10.5.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        letterSpacing = 1.2.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(if (isSelected) cColor.copy(alpha = 0.28f) else RoseColors.Glass)
-                            .border(0.9.dp, if (isSelected) cColor else RoseColors.GlassBorder, RoundedCornerShape(18.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectCore(core)
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    RoseChip(
+                        label = core.name,
+                        selected = core == selectedCore,
+                        accent = cColor,
+                        onClick = { onSelectCore(core) }
                     )
                 }
             }
-            IconButton(onClick = { showFilesSheet = true }, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    Icons.Rounded.FolderOpen,
-                    contentDescription = "Workspace files (${workspaceFiles.size})",
-                    tint = if (workspaceFiles.isNotEmpty()) RoseColors.FridayCyan else RoseColors.TextMuted,
-                    modifier = Modifier.size(18.dp)
-                )
+            Spacer(Modifier.width(4.dp))
+            Box {
+                IconButton(onClick = { showFilesSheet = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Rounded.FolderOpen,
+                        contentDescription = "Workspace files (${workspaceFiles.size})",
+                        tint = if (workspaceFiles.isNotEmpty()) RoseColors.FridayCyan else RoseColors.TextMuted,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                if (workspaceFiles.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 5.dp, end = 4.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(RoseColors.FridayCyan)
+                    )
+                }
             }
-            IconButton(onClick = onToggleSpeak, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onToggleSpeak, modifier = Modifier.size(34.dp)) {
                 Icon(
                     if (speakReplies) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                     contentDescription = "Toggle voice replies",
                     tint = if (speakReplies) accent else RoseColors.TextMuted,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
-            IconButton(onClick = onClearChat, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear chat", tint = RoseColors.TextMuted, modifier = Modifier.size(18.dp))
+            IconButton(onClick = onClearChat, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear chat", tint = RoseColors.TextMuted, modifier = Modifier.size(19.dp))
             }
         }
 
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Reactor Agent Header with LIVE Model Switcher Pill & Hands-Free Wake Pill
+        // Active Agent Reactor Card
         GlassCard(accent = accent, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AnimatedCoreOrb(
                         coreAgent = selectedCore,
@@ -208,16 +239,25 @@ fun CoreAgentWorkspaceScreen(
                         modifier = Modifier.size(54.dp)
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(profile.name, color = accent, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                        Text(
+                            profile.name,
+                            color = accent,
+                            style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 2.sp)
+                        )
                         Text(
                             if (wakeServiceRunning) wakeStatusText else profile.roleTitle,
                             color = if (wakeServiceRunning) RoseColors.Success else RoseColors.TextPrimary,
-                            fontSize = 10.5.sp,
-                            maxLines = 1
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text("${activeUser.displayName} · ${activeUser.role.label}", color = RoseColors.TextMuted, fontSize = 9.5.sp)
+                        Text(
+                            "${activeUser.displayName} · ${activeUser.role.label}",
+                            color = RoseColors.TextMuted,
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         LuminousBadge(
                             text = if (activeProvider != null) "${activeProvider.model.substringAfterLast("/").take(12)} ▾" else "CONNECT AI",
                             color = if (activeProvider != null) RoseColors.Success else RoseColors.Warning,
@@ -241,21 +281,14 @@ fun CoreAgentWorkspaceScreen(
                 AnimatedVisibility(visible = showProviderPicker && readyProviders.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(readyProviders, key = { it.id }) { prov ->
-                            val isActive = prov.id == activeProvider?.id
-                            Text(
-                                "${prov.displayName.substringBefore(" ")} · ${prov.model.substringAfterLast("/")}",
-                                color = if (isActive) Color.White else RoseColors.TextMuted,
-                                fontSize = 9.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isActive) RoseColors.Success.copy(alpha = 0.25f) else RoseColors.Void)
-                                    .border(0.8.dp, if (isActive) RoseColors.Success else RoseColors.GlassBorder, RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        onSwitchProvider(prov.id)
-                                        showProviderPicker = false
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            RoseChip(
+                                label = "${prov.displayName.substringBefore(" ")} · ${prov.model.substringAfterLast("/")}",
+                                selected = prov.id == activeProvider?.id,
+                                accent = RoseColors.Success,
+                                onClick = {
+                                    onSwitchProvider(prov.id)
+                                    showProviderPicker = false
+                                }
                             )
                         }
                     }
@@ -263,114 +296,152 @@ fun CoreAgentWorkspaceScreen(
             }
         }
 
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(8.dp))
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        // Quick Action Chips
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(quickChips) { prompt ->
-                Text(
-                    prompt,
-                    color = accent,
-                    fontSize = 10.5.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(accent.copy(alpha = 0.11f))
-                        .border(0.8.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
-                        .clickable { onSendPrompt(prompt) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                RoseChip(
+                    label = prompt,
+                    selected = false,
+                    accent = accent,
+                    icon = when (selectedCore) {
+                        CoreAgentId.ULTRON -> Icons.Rounded.Security
+                        CoreAgentId.FRIDAY -> Icons.Rounded.Bolt
+                        else -> Icons.Rounded.AutoAwesome
+                    },
+                    onClick = { onSendPrompt(prompt) }
                 )
             }
         }
 
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Conversation feed + LIVE Progress Card during execution!
+        // Conversation feed + Empty Starter + Mission Control Live Card
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (chatEntries.isEmpty() && activeTask == null) {
+                item(key = "empty-chat-hero") {
+                    GlassCard(accent = accent, cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
+                        RoseEmptyState(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = "${profile.name} is standing by",
+                            subtitle = "Give a command, ask to build an interactive HTML page, inspect your screen, or run a verified audit.",
+                            accent = accent,
+                            actionLabel = quickChips.first(),
+                            onAction = { onSendPrompt(quickChips.first()) }
+                        )
+                    }
+                }
+            }
+
             items(chatEntries, key = { it.id }) { entry ->
                 val bubbleAccent = if (entry.fromUser) {
                     if (entry.badge == "STEER") RoseColors.JarvisGold else Color(0xFF64748B)
                 } else RoseColors.accentFor(entry.agentId)
                 var traceExpanded by remember(entry.id) { mutableStateOf(false) }
-                val isAiFailure = !entry.fromUser && (entry.text.contains("No cloud AI provider", true) || entry.text.contains("Could not connect to any", true))
+                val isAiFailure = !entry.fromUser && (
+                    entry.text.contains("No cloud AI provider", true) ||
+                        entry.text.contains("Could not connect to any", true)
+                    )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = if (entry.fromUser) Arrangement.End else Arrangement.Start
                 ) {
                     GlassCard(
                         accent = bubbleAccent,
-                        cornerRadius = 15.dp,
-                        modifier = Modifier.fillMaxWidth(0.93f)
+                        cornerRadius = 16.dp,
+                        modifier = Modifier.fillMaxWidth(0.94f)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(entry.title, color = bubbleAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                                if (entry.badge != null) {
-                                    LuminousBadge(
-                                        text = entry.badge,
-                                        color = when {
-                                            entry.badge.contains("OK") -> RoseColors.Success
-                                            entry.badge == "STEER" -> RoseColors.JarvisGold
-                                            else -> RoseColors.Warning
-                                        },
-                                        modifier = if (entry.planSteps.isNotEmpty()) Modifier.clickable { traceExpanded = !traceExpanded } else Modifier
+                                Text(
+                                    entry.title,
+                                    color = bubbleAccent,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (entry.badge != null) {
+                                        LuminousBadge(
+                                            text = entry.badge,
+                                            color = when {
+                                                entry.badge.contains("OK") || entry.badge == "EXIT 0" -> RoseColors.Success
+                                                entry.badge == "STEER" -> RoseColors.JarvisGold
+                                                entry.badge == "LOCKED" || entry.badge == "BLOCKED" -> RoseColors.UltronCrimson
+                                                else -> RoseColors.Warning
+                                            },
+                                            modifier = if (entry.planSteps.isNotEmpty()) Modifier.clickable { traceExpanded = !traceExpanded } else Modifier
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (copiedId == entry.id) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy message",
+                                        tint = if (copiedId == entry.id) RoseColors.Success else RoseColors.TextDim,
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onCopyText(entry.text)
+                                                copiedId = entry.id
+                                            }
                                     )
                                 }
                             }
-                            StreamingTypewriterText(
+
+                            RoseMarkdownText(
                                 fullText = entry.text,
                                 animate = entry.animateTyping && !entry.fromUser,
-                                color = RoseColors.TextPrimary,
-                                fontSizeSp = 12.8f
+                                accent = bubbleAccent,
+                                textColor = RoseColors.TextPrimary,
+                                onCopyCode = { code ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCopyText(code)
+                                    copiedId = entry.id
+                                }
                             )
 
-                            // Real saved file & LIVE PREVIEW action bar!
+                            // Saved Workspace File Actions
                             if (entry.savedFiles.isNotEmpty() || !entry.previewHtmlPath.isNullOrBlank()) {
-                                val htmlTarget = entry.previewHtmlPath ?: entry.savedFiles.firstOrNull { it.endsWith(".html", true) || it.endsWith(".htm", true) }
-                                GlassCard(accent = RoseColors.FridayCyan, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
-                                    Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val htmlTarget = entry.previewHtmlPath
+                                    ?: entry.savedFiles.firstOrNull { it.endsWith(".html", true) || it.endsWith(".htm", true) }
+                                GlassCard(accent = RoseColors.FridayCyan, cornerRadius = 13.dp, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
                                             "WORKSPACE FILES (${entry.savedFiles.size.coerceAtLeast(1)})",
                                             color = RoseColors.FridayCyan,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace
+                                            style = MaterialTheme.typography.labelSmall
                                         )
                                         entry.savedFiles.forEach { path ->
-                                            Text("• $path", color = RoseColors.TextPrimary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                                            Text("• $path", color = RoseColors.TextPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (!htmlTarget.isNullOrBlank()) {
-                                                Text(
-                                                    "👁 Live Preview",
-                                                    color = Color.White,
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(RoseColors.FridayCyan.copy(alpha = 0.30f))
-                                                        .border(0.9.dp, RoseColors.FridayCyan, RoundedCornerShape(10.dp))
-                                                        .clickable { onPreviewFile(htmlTarget) }
-                                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        if (!htmlTarget.isNullOrBlank()) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                RoseActionButton(
+                                                    label = "Live Preview",
+                                                    accent = RoseColors.FridayCyan,
+                                                    icon = Icons.Rounded.Visibility,
+                                                    variant = RoseButtonVariant.PRIMARY,
+                                                    compact = true,
+                                                    onClick = { onPreviewFile(htmlTarget) }
                                                 )
-                                                Text(
-                                                    "↓ Downloads",
-                                                    color = RoseColors.Success,
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(RoseColors.Success.copy(alpha = 0.16f))
-                                                        .border(0.8.dp, RoseColors.Success.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                                                        .clickable { onExportFile(htmlTarget) }
-                                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                RoseActionButton(
+                                                    label = "Downloads",
+                                                    accent = RoseColors.Success,
+                                                    icon = Icons.Rounded.Download,
+                                                    compact = true,
+                                                    onClick = { onExportFile(htmlTarget) }
                                                 )
                                             }
                                         }
@@ -380,36 +451,39 @@ fun CoreAgentWorkspaceScreen(
 
                             if (!entry.pendingConfirmPrompt.isNullOrBlank()) {
                                 val confirmPrompt = entry.pendingConfirmPrompt
-                                Text(
-                                    "🔐 Authenticate & Run",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(RoseColors.UltronCrimson.copy(alpha = 0.28f))
-                                        .border(0.9.dp, RoseColors.UltronCrimson, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onConfirmSensitivePrompt(confirmPrompt)
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                RoseActionButton(
+                                    label = "Authenticate & Run",
+                                    accent = RoseColors.UltronCrimson,
+                                    icon = Icons.Rounded.Fingerprint,
+                                    variant = RoseButtonVariant.DANGER,
+                                    onClick = { onConfirmSensitivePrompt(confirmPrompt) }
                                 )
                             }
 
                             if (isAiFailure) {
-                                Text(
-                                    "⚡ Open Smart Connect to fix API / Model →",
-                                    color = RoseColors.FridayCyan,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.clickable { onOpenAiSetup() }
+                                RoseActionButton(
+                                    label = "Open Smart Connect",
+                                    accent = RoseColors.FridayCyan,
+                                    icon = Icons.Rounded.Bolt,
+                                    variant = RoseButtonVariant.OUTLINE,
+                                    compact = true,
+                                    onClick = onOpenAiSetup
                                 )
                             }
-                            if (traceExpanded && entry.planSteps.isNotEmpty()) {
-                                Column(modifier = Modifier.padding(top = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+
+                            AnimatedVisibility(visible = traceExpanded && entry.planSteps.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(RoseColors.Void.copy(alpha = 0.72f))
+                                        .border(0.75.dp, RoseColors.GlassBorder, RoundedCornerShape(10.dp))
+                                        .padding(9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text("EXECUTION TRACE", color = RoseColors.TextMuted, style = MaterialTheme.typography.labelSmall)
                                     entry.planSteps.forEach { step ->
-                                        Text("› $step", color = RoseColors.TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                        Text("› $step", color = RoseColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                                     }
                                 }
                             }
@@ -418,82 +492,93 @@ fun CoreAgentWorkspaceScreen(
                 }
             }
 
-            // Live Task Progress Stream Card while running!
+            // Mission Control Live Task Timeline
             if (activeTask != null) {
                 item(key = "live-progress-${activeTask.runId}") {
-                    val elapsedSec = ((nowMs - activeTask.startedAtMs) / 1000L).coerceAtLeast(0L)
+                    val elapsedLabel = RoseFormatters.formatElapsedSeconds(nowMs - activeTask.startedAtMs)
+                    val doneSteps = activeTask.steps.count { it.status == TaskStepStatus.DONE }
                     val taskAccent = RoseColors.accentFor(activeTask.activeCore)
                     GlassCard(accent = taskAccent, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        "LIVE · ${activeTask.activeCore.name} → ${activeTask.departmentName.uppercase()}",
+                                        "MISSION CONTROL · ${activeTask.activeCore.name} → ${activeTask.departmentName.uppercase()}",
                                         color = taskAccent,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        letterSpacing = 1.sp
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "${activeTask.phase} · ${elapsedSec}s" + (if (activeTask.steeringCount > 0) " · ${activeTask.steeringCount} steer" else ""),
+                                        "${activeTask.phase} · $elapsedLabel · $doneSteps/${activeTask.steps.size} steps" +
+                                            (if (activeTask.steeringCount > 0) " · ${activeTask.steeringCount} steer" else ""),
                                         color = RoseColors.TextMuted,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace
+                                        style = MaterialTheme.typography.labelSmall
                                     )
                                 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(RoseColors.UltronCrimson.copy(alpha = 0.25f))
-                                        .border(0.8.dp, RoseColors.UltronCrimson, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onStopActiveTask()
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = RoseColors.UltronCrimson, modifier = Modifier.size(13.dp))
-                                    Text("STOP", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                }
+                                RoseActionButton(
+                                    label = "STOP",
+                                    accent = RoseColors.UltronCrimson,
+                                    icon = Icons.Rounded.Stop,
+                                    variant = RoseButtonVariant.DANGER,
+                                    compact = true,
+                                    onClick = onStopActiveTask
+                                )
                             }
+
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(4.dp)),
                                 color = taskAccent,
-                                trackColor = Color.White.copy(alpha = 0.1f)
+                                trackColor = RoseColors.Surface3
                             )
-                            activeTask.steps.takeLast(6).forEach { st ->
-                                val sym = when (st.status) {
-                                    TaskStepStatus.RUNNING -> "◌"
-                                    TaskStepStatus.DONE -> "✓"
-                                    TaskStepStatus.FAILED -> "⚠"
-                                    TaskStepStatus.STEER -> "⇄"
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                activeTask.steps.takeLast(6).forEach { st ->
+                                    val col = when (st.status) {
+                                        TaskStepStatus.RUNNING -> RoseColors.FridayCyan
+                                        TaskStepStatus.DONE -> RoseColors.Success
+                                        TaskStepStatus.FAILED -> RoseColors.Warning
+                                        TaskStepStatus.STEER -> RoseColors.JarvisGold
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                                        when (st.status) {
+                                            TaskStepStatus.DONE -> Icon(Icons.Rounded.CheckCircle, null, tint = col, modifier = Modifier.size(14.dp).padding(top = 1.dp))
+                                            TaskStepStatus.FAILED -> Icon(Icons.Rounded.ErrorOutline, null, tint = col, modifier = Modifier.size(14.dp).padding(top = 1.dp))
+                                            TaskStepStatus.STEER -> Icon(Icons.Rounded.SwapHoriz, null, tint = col, modifier = Modifier.size(14.dp).padding(top = 1.dp))
+                                            TaskStepStatus.RUNNING -> Box(
+                                                modifier = Modifier
+                                                    .padding(top = 4.dp, start = 2.dp, end = 2.dp)
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(col)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(st.label, color = col, style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp))
+                                            if (st.detail.isNotBlank()) {
+                                                Text(
+                                                    st.detail,
+                                                    color = RoseColors.TextMuted,
+                                                    fontSize = 10.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                val col = when (st.status) {
-                                    TaskStepStatus.RUNNING -> RoseColors.FridayCyan
-                                    TaskStepStatus.DONE -> RoseColors.Success
-                                    TaskStepStatus.FAILED -> RoseColors.Warning
-                                    TaskStepStatus.STEER -> RoseColors.JarvisGold
-                                }
-                                Text(
-                                    "$sym ${st.label}" + (if (st.detail.isNotBlank()) " — ${st.detail}" else ""),
-                                    color = col,
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 2
-                                )
                             }
-                            Text(
-                                "You can keep typing or speaking to steer ${activeTask.activeCore.name} live while it works!",
-                                color = RoseColors.TextMuted,
-                                fontSize = 9.5.sp
-                            )
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(listOf("Keep it simple", "Make it darker", "Summarize progress")) { steer ->
+                                    RoseChip(label = steer, selected = false, accent = RoseColors.JarvisGold, onClick = { onSendPrompt(steer) })
+                                }
+                            }
                         }
                     }
                 }
@@ -508,7 +593,7 @@ fun CoreAgentWorkspaceScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        // Input NEVER locks while busy — allows live mid-task steering or "stop"!
+        // Always-enabled command & live-steering composer
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -521,9 +606,9 @@ fun CoreAgentWorkspaceScreen(
                 },
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(accent.copy(alpha = if (isListening) 0.45f else 0.2f))
-                    .border(0.9.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(accent.copy(alpha = if (isListening) 0.42f else 0.18f))
+                    .border(0.9.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(15.dp))
             ) {
                 Icon(Icons.Rounded.Mic, contentDescription = "Speak", tint = accent)
             }
@@ -532,6 +617,7 @@ fun CoreAgentWorkspaceScreen(
                 onValueChange = { input = it },
                 placeholder = if (isBusy) "Steer ${activeTask?.activeCore?.name ?: selectedCore.name} live (or type stop)..." else "Command ${profile.name}...",
                 accent = if (isBusy) RoseColors.JarvisGold else accent,
+                showClear = true,
                 modifier = Modifier.weight(1f)
             )
             IconButton(
@@ -546,10 +632,16 @@ fun CoreAgentWorkspaceScreen(
                 enabled = input.isNotBlank(),
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (isBusy && input.isNotBlank()) RoseColors.JarvisGold else if (input.isNotBlank()) accent else accent.copy(alpha = 0.28f))
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(
+                        when {
+                            isBusy && input.isNotBlank() -> RoseColors.JarvisGold
+                            input.isNotBlank() -> accent
+                            else -> accent.copy(alpha = 0.22f)
+                        }
+                    )
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = Color.White)
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = if (isBusy && input.isNotBlank()) Color(0xFF1A1000) else Color.White)
             }
         }
     }
@@ -557,86 +649,76 @@ fun CoreAgentWorkspaceScreen(
     if (showFilesSheet) {
         Dialog(onDismissRequest = { showFilesSheet = false }) {
             GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("WORKSPACE FILES (${workspaceFiles.size})", color = RoseColors.FridayCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-                        Text(
-                            "Close",
-                            color = RoseColors.TextMuted,
-                            fontSize = 10.sp,
-                            modifier = Modifier.clickable { showFilesSheet = false }.padding(4.dp)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("WORKSPACE FILES (${workspaceFiles.size})", color = RoseColors.FridayCyan, style = MaterialTheme.typography.labelMedium)
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Close files",
+                            tint = RoseColors.TextMuted,
+                            modifier = Modifier.size(18.dp).clickable { showFilesSheet = false }
                         )
                     }
                     if (workspaceFiles.isEmpty()) {
-                        Text(
-                            "No saved files yet. Ask JARVIS to build a landing page or HTML tool — ROSE auto-saves it here for instant preview.",
-                            color = RoseColors.TextMuted,
-                            fontSize = 11.sp
+                        RoseEmptyState(
+                            icon = Icons.Rounded.FolderOpen,
+                            title = "No saved files yet",
+                            subtitle = "Ask JARVIS to build a landing page or HTML tool — ROSE auto-saves it here for live preview.",
+                            accent = RoseColors.FridayCyan
                         )
                     } else {
                         LazyColumn(
-                            modifier = Modifier.fillMaxWidth().height(260.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth().height(290.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(workspaceFiles, key = { it.relativePath }) { file ->
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(RoseColors.Void.copy(alpha = 0.72f))
-                                        .border(0.8.dp, RoseColors.GlassBorder, RoundedCornerShape(10.dp))
-                                        .padding(9.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(RoseColors.Void.copy(alpha = 0.78f))
+                                        .border(0.8.dp, RoseColors.GlassBorder, RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        file.relativePath,
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text("${file.sizeBytes} bytes", color = RoseColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            file.relativePath,
+                                            color = RoseColors.TextPrimary,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                        )
+                                        Text(
+                                            RoseFormatters.formatBytes(file.sizeBytes),
+                                            color = RoseColors.TextMuted,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (file.isHtml) {
-                                            Text(
-                                                "👁 Preview",
-                                                color = Color.White,
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(RoseColors.FridayCyan.copy(alpha = 0.28f))
-                                                    .clickable {
-                                                        showFilesSheet = false
-                                                        onPreviewFile(file.relativePath)
-                                                    }
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
+                                            RoseActionButton("Preview", RoseColors.FridayCyan, icon = Icons.Rounded.Visibility, compact = true, onClick = {
+                                                showFilesSheet = false
+                                                onPreviewFile(file.relativePath)
+                                            })
                                         }
-                                        Text(
-                                            "↓ Export",
-                                            color = RoseColors.Success,
-                                            fontSize = 9.5.sp,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(RoseColors.Success.copy(alpha = 0.16f))
-                                                .clickable {
-                                                    showFilesSheet = false
-                                                    onExportFile(file.relativePath)
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                        Text(
-                                            "Delete",
-                                            color = RoseColors.UltronCrimson,
-                                            fontSize = 9.5.sp,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(RoseColors.UltronCrimson.copy(alpha = 0.16f))
-                                                .clickable { onDeleteFile(file.relativePath) }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
+                                        RoseActionButton("Export", RoseColors.Success, icon = Icons.Rounded.Download, compact = true, onClick = {
+                                            showFilesSheet = false
+                                            onExportFile(file.relativePath)
+                                        })
+                                        RoseActionButton("Delete", RoseColors.UltronCrimson, icon = Icons.Rounded.DeleteOutline, variant = RoseButtonVariant.DANGER, compact = true, onClick = {
+                                            onDeleteFile(file.relativePath)
+                                        })
                                     }
                                 }
                             }
