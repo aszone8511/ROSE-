@@ -35,9 +35,11 @@ class RoseNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
+        if (sbn.packageName == packageName) return
         val extras = sbn.notification.extras ?: return
-        val title = extras.getString(Notification.EXTRA_TITLE).orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val title = extras.getString(Notification.EXTRA_TITLE).orEmpty().trim()
+        val text = (extras.getCharSequence(Notification.EXTRA_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT))?.toString().orEmpty().trim()
         if (title.isBlank() && text.isBlank()) return
         val entry = CapturedNotification(
             packageName = sbn.packageName,
@@ -45,7 +47,10 @@ class RoseNotificationListenerService : NotificationListenerService() {
             text = text,
             postedAtMs = sbn.postTime
         )
-        _notifications.value = (listOf(entry) + _notifications.value).take(30)
+        val filtered = _notifications.value.filterNot {
+            it.packageName == entry.packageName && it.title == entry.title && it.text == entry.text
+        }
+        _notifications.value = (listOf(entry) + filtered).take(30)
     }
 
     companion object {
@@ -62,14 +67,18 @@ class RoseNotificationListenerService : NotificationListenerService() {
 }
 
 class SystemControlBridge(private val context: Context) {
-    fun readClipboard(): String {
+    fun readClipboard(): String = runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
-        return cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-    }
+        val clip = cm.primaryClip ?: return ""
+        if (clip.itemCount == 0) return ""
+        clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+    }.getOrDefault("")
 
     fun writeClipboard(label: String, text: String) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        }
     }
 
     fun batteryPercent(): Int {

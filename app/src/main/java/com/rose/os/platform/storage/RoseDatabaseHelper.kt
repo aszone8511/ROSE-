@@ -14,6 +14,9 @@ import com.rose.os.core.extensions.SecurityAuditReport
 import com.rose.os.core.security.AccessLevel
 import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.UserProfile
+import com.rose.os.core.storage.BackupLearnedApp
+import com.rose.os.core.storage.BackupMemory
+import com.rose.os.core.storage.RoseBackupBundle
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -547,6 +550,96 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
 
     fun clearChatMessages() {
         writableDatabase.delete("chat_messages", null, null)
+    }
+
+    fun deleteMemory(id: Long): Boolean =
+        writableDatabase.delete("memories", "id = ?", arrayOf(id.toString())) > 0
+
+    fun deleteLearnedApp(packageName: String): Boolean =
+        writableDatabase.delete("app_maps", "package_name = ?", arrayOf(packageName)) > 0
+
+    fun deleteUser(userId: String): Boolean {
+        if (userId == "owner-raza") return false
+        return writableDatabase.delete("users", "id = ?", arrayOf(userId)) > 0
+    }
+
+    fun exportBackupBundle(extensions: List<ExtensionEntry>): RoseBackupBundle {
+        val memories = listMemories(limit = 500).map { BackupMemory(it.category, it.content, it.createdAtMs) }
+        val apps = listLearnedApps().map { BackupLearnedApp(it.packageName, it.appLabel, it.knownElements, it.visitCount, it.lastUpdatedMs) }
+        val lessons = listLessons(limit = 200)
+        val users = listUsers()
+        return RoseBackupBundle(
+            exportedAtMs = System.currentTimeMillis(),
+            memories = memories,
+            learnedApps = apps,
+            lessons = lessons,
+            users = users,
+            extensions = extensions
+        )
+    }
+
+    fun importBackupBundle(bundle: RoseBackupBundle): String {
+        val existingMemContents = listMemories(limit = 500).map { it.content.trim().lowercase() }.toMutableSet()
+        var addedMemories = 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            bundle.memories.forEach { m ->
+                val norm = m.content.trim().lowercase()
+                if (norm.isNotBlank() && existingMemContents.add(norm)) {
+                    val cv = ContentValues().apply {
+                        put("category", m.category)
+                        put("content", m.content.trim())
+                        put("created_at", if (m.createdAtMs > 0L) m.createdAtMs else System.currentTimeMillis())
+                    }
+                    db.insert("memories", null, cv)
+                    addedMemories++
+                }
+            }
+            bundle.learnedApps.forEach { a ->
+                val cv = ContentValues().apply {
+                    put("package_name", a.packageName)
+                    put("app_label", a.appLabel)
+                    put("known_elements", a.knownElements.distinct().take(60).joinToString("\n"))
+                    put("visit_count", a.visitCount.coerceAtLeast(1))
+                    put("last_updated", if (a.lastUpdatedMs > 0L) a.lastUpdatedMs else System.currentTimeMillis())
+                }
+                db.insertWithOnConflict("app_maps", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            bundle.lessons.forEach { l ->
+                val cv = ContentValues().apply {
+                    put("id", l.id)
+                    put("context", l.context)
+                    put("problem", l.problem)
+                    put("improvement", l.improvement)
+                    put("created_at", if (l.createdAtMs > 0L) l.createdAtMs else System.currentTimeMillis())
+                }
+                db.insertWithOnConflict("lessons", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            bundle.users.forEach { u ->
+                val safeRole = if (u.id != "owner-raza" && u.role == AccessLevel.OWNER) {
+                    AccessLevel.TRUSTED_GUEST
+                } else {
+                    u.role
+                }
+                val cv = ContentValues().apply {
+                    put("id", u.id)
+                    put("display_name", u.displayName)
+                    put("role", safeRole.name)
+                    put("capabilities", u.grantedCapabilities.joinToString(",") { it.name })
+                    put("voice_sig", u.voiceSignature.joinToString(","))
+                    put("style", u.communicationStyle)
+                }
+                db.insertWithOnConflict("users", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (bundle.extensions.isNotEmpty()) {
+            saveExtensions(bundle.extensions)
+        }
+        return "Merged $addedMemories new memories, ${bundle.learnedApps.size} app maps, ${bundle.lessons.size} lessons, ${bundle.users.size} profiles, ${bundle.extensions.size} extensions."
     }
 
     companion object {

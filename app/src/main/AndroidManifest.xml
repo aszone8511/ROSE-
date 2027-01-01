@@ -21,18 +21,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
-    <!-- Optional calendar & media/files -->
-    <uses-permission android:name="android.permission.READ_CALENDAR" />
-    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
     <!-- Termux RUN_COMMAND bridge (optional, only used when Termux is installed) -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
@@ -56,10 +46,10 @@
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ROSE"
-        android:usesCleartextTraffic="true">
+        android:theme="@style/Theme.ROSE">
 
         <!-- Main ROSE OS UI -->
         <activity
@@ -130,14 +120,9 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
-        <!-- Termux RUN_COMMAND result callback receiver -->
+        <!-- Private Termux RUN_COMMAND result receiver (invoked only via explicit PendingIntent) -->
         <receiver
             android:name=".platform.termux.TermuxResultReceiver"
-            android:exported="true"
-            tools:ignore="ExportedReceiver">
-            <intent-filter>
-                <action android:name="com.rose.os.TERMUX_RESULT" />
-            </intent-filter>
-        </receiver>
+            android:exported="false" />
     </application>
 </manifest>

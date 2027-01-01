@@ -182,6 +182,7 @@ private fun RoseOsShell(
     val pendingPreviewPath by app.pendingPreviewPath.collectAsState()
     val workspaceRev by app.workspaceRevision.collectAsState()
     val termuxResult by TermuxResultReceiver.lastResult.collectAsState()
+    val isGuestLocked by app.isGuestLocked.collectAsState()
 
     var currentNav by remember { mutableStateOf(RoseNav.HOME) }
     var worldTab by remember { mutableStateOf(WorldSubTab.OFFICE) }
@@ -195,11 +196,9 @@ private fun RoseOsShell(
     var lastSeenTermuxMs by remember { mutableLongStateOf(0L) }
 
     var activeUser by remember {
-        mutableStateOf(
-            runCatching { app.db.listUsers().firstOrNull() }.getOrNull()
-                ?: UserProfile("owner-raza", "Raza", AccessLevel.OWNER)
-        )
+        mutableStateOf(UserProfile("owner-raza", "Raza", AccessLevel.OWNER))
     }
+    val effectiveUser = if (isGuestLocked) app.restrictedGuestProfile() else activeUser
 
     var activeTask by remember { mutableStateOf<TaskRunState?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
@@ -300,7 +299,7 @@ private fun RoseOsShell(
                     id = nextId++,
                     fromUser = true,
                     agentId = activeTask?.activeCore ?: selectedCore,
-                    title = "${activeUser.displayName.uppercase()} · LIVE STEER",
+                    title = "${effectiveUser.displayName.uppercase()} · LIVE STEER",
                     text = text,
                     badge = "STEER"
                 )
@@ -326,7 +325,7 @@ private fun RoseOsShell(
         }
 
         if (forcedCore != null) selectedCore = forcedCore
-        val userTitle = activeUser.displayName.uppercase()
+        val userTitle = effectiveUser.displayName.uppercase()
         chatEntries.add(UiChatEntry(nextId++, true, selectedCore, userTitle, text))
         scope.launch(Dispatchers.IO) { app.db.saveChatMessage(true, selectedCore.name, userTitle, text, null, emptyList()) }
 
@@ -351,7 +350,7 @@ private fun RoseOsShell(
             try {
                 val result = app.orchestrator().handleMessage(
                     prompt = text,
-                    speaker = activeUser,
+                    speaker = effectiveUser,
                     strongAuthConfirmed = strongAuthConfirmed,
                     preferredCore = forcedCore,
                     drainSteering = {
@@ -453,7 +452,7 @@ private fun RoseOsShell(
     }
 
     // Bind live cross-app wake commands from RoseVoiceService
-    DisposableEffect(activeUser) {
+    DisposableEffect(effectiveUser) {
         app.onWakeCommandReceived = { core, cmd ->
             handlePrompt(cmd, fromVoice = true, forcedCore = core)
         }
@@ -467,11 +466,13 @@ private fun RoseOsShell(
     }
 
     LaunchedEffect(Unit) {
+        val loadedUser = withContext(Dispatchers.IO) { runCatching { app.db.listUsers().firstOrNull() }.getOrNull() }
         val loadedApps = withContext(Dispatchers.IO) { app.appLauncher.loadInstalledApps() }
         val bat = withContext(Dispatchers.IO) { app.systemBridge.batteryPercent() }
         val free = withContext(Dispatchers.IO) { app.systemBridge.freeStorageGb() }
         val savedChat = withContext(Dispatchers.IO) { runCatching { app.db.listChatMessages(40) }.getOrDefault(emptyList()) }
 
+        if (loadedUser != null) activeUser = loadedUser
         installedApps = loadedApps
         batteryPercent = bat
         freeStorageGb = free
@@ -499,13 +500,14 @@ private fun RoseOsShell(
             )
             nextId = savedChat.maxOf { it.id } + 1L
         } else {
+            val welcomeName = (if (isGuestLocked) app.restrictedGuestProfile() else (loadedUser ?: activeUser)).displayName
             chatEntries.add(
                 UiChatEntry(
                     id = 1L,
                     fromUser = false,
                     agentId = CoreAgentId.ROSE,
-                    title = "ROSE OS · FORGE v5.0",
-                    text = "Welcome back, ${activeUser.displayName}. FORGE v5.0 is live: grounded memory & app context, biometric approval for Termux/self-edits, live Termux output, persistent file cards & Marketplace snapshots, smooth mic handoff, and sandboxed JS error preview.",
+                    title = "ROSE OS · SENTINEL v6.0",
+                    text = "Welcome back, $welcomeName. SENTINEL v6.0 is live: enforced Guest Lock, HTTPS-only network policy, private Termux callback, portable no-secret JSON backup/restore, Termux diff & revert controls, CameraX rotation fix, and refreshed Studio lifecycle.",
                     badge = "ONLINE",
                     animateTyping = true
                 )
@@ -527,8 +529,8 @@ private fun RoseOsShell(
     val readyProviders = providers.filter { it.apiKey.isNotBlank() }
     val activeProvider = readyProviders.firstOrNull { it.id == preferredId } ?: readyProviders.minByOrNull { it.priority }
     val isBusy = activeTask != null
-    val topProactive = remember(batteryPercent, freeStorageGb, readyProviders.size, activeUser.displayName, wakeRunning) {
-        app.proactiveSuggestions(activeUser.displayName, batteryPercent, freeStorageGb).firstOrNull()
+    val topProactive = remember(batteryPercent, freeStorageGb, readyProviders.size, effectiveUser.displayName, wakeRunning) {
+        app.proactiveSuggestions(effectiveUser.displayName, batteryPercent, freeStorageGb).firstOrNull()
     }
 
     SciFiBackdrop(
@@ -542,8 +544,42 @@ private fun RoseOsShell(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            Crossfade(targetState = currentNav, animationSpec = tween(260), label = "nav-fade") { nav ->
-                when (nav) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (isGuestLocked) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(RoseColors.UltronCrimson.copy(alpha = 0.22f))
+                            .border(0.9.dp, RoseColors.UltronCrimson.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                onRequestBiometric("Unlock Owner session") { ok, msg ->
+                                    scope.launch(Dispatchers.IO) {
+                                        app.db.logSecurityEvent(
+                                            if (ok) "OWNER_UNLOCK" else "UNLOCK_FAILED",
+                                            "Guest lock banner ($msg)"
+                                        )
+                                    }
+                                    if (ok) app.unlockOwnerSession()
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "GUEST LOCK ACTIVE · Private files, memory & Termux blocked · Tap to verify Owner",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Crossfade(targetState = currentNav, animationSpec = tween(260), label = "nav-fade") { nav ->
+                        when (nav) {
                     RoseNav.HOME -> HomeLauncherScreen(
                         installedApps = installedApps,
                         appLauncher = app.appLauncher,
@@ -575,7 +611,7 @@ private fun RoseOsShell(
                         registry = app.registry,
                         selectedCore = selectedCore,
                         onSelectCore = { selectedCore = it },
-                        activeUser = activeUser,
+                        activeUser = effectiveUser,
                         chatEntries = chatEntries,
                         activeTask = activeTask,
                         isBusy = isBusy,
@@ -626,7 +662,7 @@ private fun RoseOsShell(
                                 }
                             }
                         },
-                        workspaceFiles = workspaceFiles,
+                        workspaceFiles = if (isGuestLocked) emptyList() else workspaceFiles,
                         onConfirmSensitivePrompt = { confirmPrompt ->
                             onRequestBiometric(confirmPrompt) { ok, msg ->
                                 scope.launch(Dispatchers.IO) {
@@ -712,13 +748,45 @@ private fun RoseOsShell(
 
                     RoseNav.STUDIO -> SetupAndVisionScreen(
                         app = app,
-                        activeUser = activeUser,
-                        onActiveUserChanged = { activeUser = it },
+                        activeUser = effectiveUser,
+                        isGuestLocked = isGuestLocked,
+                        onActiveUserChanged = { candidate ->
+                            if (isGuestLocked && candidate.role == AccessLevel.OWNER) {
+                                onRequestBiometric("Unlock Owner profile") { ok, msg ->
+                                    scope.launch(Dispatchers.IO) {
+                                        app.db.logSecurityEvent(
+                                            if (ok) "OWNER_UNLOCK" else "UNLOCK_FAILED",
+                                            "Studio profile switch ($msg)"
+                                        )
+                                    }
+                                    if (ok) {
+                                        app.unlockOwnerSession()
+                                        activeUser = candidate
+                                    }
+                                }
+                            } else if (!isGuestLocked) {
+                                activeUser = candidate
+                            }
+                        },
+                        onRequestUnlockOwner = {
+                            onRequestBiometric("Unlock Owner session") { ok, msg ->
+                                scope.launch(Dispatchers.IO) {
+                                    app.db.logSecurityEvent(
+                                        if (ok) "OWNER_UNLOCK" else "UNLOCK_FAILED",
+                                        "Studio unlock ($msg)"
+                                    )
+                                }
+                                if (ok) app.unlockOwnerSession()
+                            }
+                        },
                         onOpenLockOverlay = onOpenLockOverlay,
                         onToggleWakeService = onToggleVoiceService,
                         onPreviewFile = { openPreviewForPath(it) },
-                        onSummarizeNotifications = { prompt -> handlePrompt(prompt, forcedCore = CoreAgentId.FRIDAY) }
+                        onSummarizeNotifications = { prompt -> handlePrompt(prompt, forcedCore = CoreAgentId.FRIDAY) },
+                        onRunTermuxCommand = { cmd -> handlePrompt("termux: $cmd", forcedCore = CoreAgentId.FRIDAY) }
                     )
+                        }
+                    }
                 }
             }
 
@@ -773,11 +841,13 @@ private fun RoseOsShell(
                     previewStatus = "Copied code to clipboard!"
                 },
                 onExportDownloads = { exportPath ->
-                    val res = app.workspaceStore.exportToDownloads(exportPath)
-                    previewStatus = res.fold(
-                        onSuccess = { "Exported to $it" },
-                        onFailure = { "Export failed: ${it.message}" }
-                    )
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) { app.workspaceStore.exportToDownloads(exportPath) }
+                        previewStatus = res.fold(
+                            onSuccess = { "Exported to $it" },
+                            onFailure = { "Export failed: ${it.message}" }
+                        )
+                    }
                 },
                 statusNote = previewStatus
             )

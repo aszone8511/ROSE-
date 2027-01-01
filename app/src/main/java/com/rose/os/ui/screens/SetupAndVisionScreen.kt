@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +35,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,18 +56,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rose.os.RoseApplication
 import com.rose.os.core.ai.AiRouter
 import com.rose.os.core.ai.AiSanitizer
 import com.rose.os.core.ai.FreeProviderPresets
+import com.rose.os.core.ai.LessonEntry
 import com.rose.os.core.security.AccessLevel
 import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.SpeakerMatcher
 import com.rose.os.core.security.UserProfile
+import com.rose.os.core.storage.RoseBackupCodec
 import com.rose.os.platform.accessibility.RoseAccessibilityService
+import com.rose.os.platform.storage.LearnedAppStructure
+import com.rose.os.platform.storage.MemoryRecord
+import com.rose.os.platform.storage.SecurityEventRecord
 import com.rose.os.platform.system.RoseNotificationListenerService
 import com.rose.os.platform.voice.RoseVoiceService
+import com.rose.os.platform.workspace.WorkspaceFileInfo
 import com.rose.os.ui.components.GlassCard
 import com.rose.os.ui.components.LuminousBadge
 import com.rose.os.ui.components.RoseHudInput
@@ -85,11 +96,14 @@ private enum class SetupTab(val label: String) {
 fun SetupAndVisionScreen(
     app: RoseApplication,
     activeUser: UserProfile,
+    isGuestLocked: Boolean = false,
     onActiveUserChanged: (UserProfile) -> Unit,
+    onRequestUnlockOwner: () -> Unit = {},
     onOpenLockOverlay: () -> Unit,
     onToggleWakeService: () -> Unit,
     onPreviewFile: (String) -> Unit,
-    onSummarizeNotifications: (String) -> Unit
+    onSummarizeNotifications: (String) -> Unit,
+    onRunTermuxCommand: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -101,6 +115,7 @@ fun SetupAndVisionScreen(
     val preferredId by app.preferredProviderId.collectAsState()
     val cachedProviders by app.cachedProviders.collectAsState()
     val workspaceRev by app.workspaceRevision.collectAsState()
+    val readyCount = cachedProviders.count { it.apiKey.isNotBlank() }
 
     var activeTab by remember { mutableStateOf(SetupTab.AI) }
     var tick by remember { mutableIntStateOf(0) }
@@ -129,6 +144,23 @@ fun SetupAndVisionScreen(
     var hasMicPerm by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
+    var canDrawOverlays by remember { mutableStateOf(app.systemBridge.canDrawOverlays()) }
+    var ignoringBattery by remember { mutableStateOf(app.systemBridge.isIgnoringBatteryOptimizations()) }
+    var termuxInstalled by remember { mutableStateOf(app.termuxBridge.isTermuxInstalled()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                hasMicPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                canDrawOverlays = app.systemBridge.canDrawOverlays()
+                ignoringBattery = app.systemBridge.isIgnoringBatteryOptimizations()
+                termuxInstalled = app.termuxBridge.isTermuxInstalled()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -138,12 +170,37 @@ fun SetupAndVisionScreen(
         statusNote = "Permissions updated."
     }
 
-    val users = remember(tick) { app.db.listUsers() }
-    val learnedApps = remember(tick) { app.db.listLearnedApps() }
-    val memories = remember(tick) { app.db.listMemories(20) }
-    val lessons = remember(tick) { app.selfImprovement.lessons() }
-    val secEvents = remember(tick) { app.db.listSecurityEvents(10) }
-    val workspaceFiles = remember(tick, workspaceRev) { app.workspaceStore.listFiles() }
+    var users by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
+    var learnedApps by remember { mutableStateOf<List<LearnedAppStructure>>(emptyList()) }
+    var memories by remember { mutableStateOf<List<MemoryRecord>>(emptyList()) }
+    var lessons by remember { mutableStateOf<List<LessonEntry>>(emptyList()) }
+    var secEvents by remember { mutableStateOf<List<SecurityEventRecord>>(emptyList()) }
+    var workspaceFiles by remember { mutableStateOf<List<WorkspaceFileInfo>>(emptyList()) }
+
+    LaunchedEffect(tick, workspaceRev) {
+        val loaded = withContext(Dispatchers.IO) {
+            listOf(
+                app.db.listUsers(),
+                app.db.listLearnedApps(),
+                app.db.listMemories(25),
+                app.selfImprovement.lessons(),
+                app.db.listSecurityEvents(12),
+                app.workspaceStore.listFiles()
+            )
+        }
+        @Suppress("UNCHECKED_CAST")
+        users = loaded[0] as List<UserProfile>
+        @Suppress("UNCHECKED_CAST")
+        learnedApps = loaded[1] as List<LearnedAppStructure>
+        @Suppress("UNCHECKED_CAST")
+        memories = loaded[2] as List<MemoryRecord>
+        @Suppress("UNCHECKED_CAST")
+        lessons = loaded[3] as List<LessonEntry>
+        @Suppress("UNCHECKED_CAST")
+        secEvents = loaded[4] as List<SecurityEventRecord>
+        @Suppress("UNCHECKED_CAST")
+        workspaceFiles = loaded[5] as List<WorkspaceFileInfo>
+    }
 
     Column(
         modifier = Modifier
@@ -155,9 +212,9 @@ fun SetupAndVisionScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("CONTROL STUDIO", color = RoseColors.RosePrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             LuminousBadge(
-                text = if (app.readyProviderCount() > 0) "${app.readyProviderCount()} AI SAVED" else "NO AI KEY",
-                color = if (app.readyProviderCount() > 0) RoseColors.Success else RoseColors.Warning,
-                pulsing = app.readyProviderCount() == 0
+                text = if (readyCount > 0) "$readyCount AI SAVED" else "NO AI KEY",
+                color = if (readyCount > 0) RoseColors.Success else RoseColors.Warning,
+                pulsing = readyCount == 0
             )
         }
         Spacer(Modifier.height(3.dp))
@@ -382,9 +439,9 @@ fun SetupAndVisionScreen(
                                 StatusLine("Microphone Permission", hasMicPerm)
                                 StatusLine("Camera Permission", hasCameraPerm)
                                 StatusLine("Always-Listening Wake Service", wakeRunning)
-                                StatusLine("Overlay Pill (Cross-App HUD)", app.systemBridge.canDrawOverlays())
-                                StatusLine("Battery Unrestricted", app.systemBridge.isIgnoringBatteryOptimizations())
-                                StatusLine("Termux Installed", app.termuxBridge.isTermuxInstalled())
+                                StatusLine("Overlay Pill (Cross-App HUD)", canDrawOverlays)
+                                StatusLine("Battery Unrestricted", ignoringBattery)
+                                StatusLine("Termux Installed", termuxInstalled)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StudioBtn("Grant Mic/Cam", RoseColors.RosePrimary) {
                                         val perms = buildList {
@@ -427,9 +484,14 @@ fun SetupAndVisionScreen(
                         GlassCard(accent = RoseColors.JarvisGold, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("NOTIFICATION DIGEST (${capturedNotes.size})", color = RoseColors.JarvisGold, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        if (isGuestLocked) "NOTIFICATION DIGEST" else "NOTIFICATION DIGEST (${capturedNotes.size})",
+                                        color = RoseColors.JarvisGold,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (capturedNotes.isNotEmpty()) {
+                                        if (!isGuestLocked && capturedNotes.isNotEmpty()) {
                                             StudioBtn("Summarize AI", RoseColors.FridayCyan) {
                                                 val text = capturedNotes.take(10).joinToString("\n") { "- ${it.title}: ${it.text}" }
                                                 onSummarizeNotifications("Summarize these phone notifications briefly and highlight anything urgent:\n$text")
@@ -438,7 +500,9 @@ fun SetupAndVisionScreen(
                                         }
                                     }
                                 }
-                                if (capturedNotes.isEmpty()) {
+                                if (isGuestLocked) {
+                                    Text("Locked in Guest Mode — verify Owner to view or summarize phone notifications.", color = RoseColors.Warning, fontSize = 10.5.sp)
+                                } else if (capturedNotes.isEmpty()) {
                                     Text(if (notifConnected) "No alerts captured yet." else "Enable Notification Awareness above to digest alerts.", color = RoseColors.TextMuted, fontSize = 10.5.sp)
                                 } else {
                                     capturedNotes.take(5).forEach { n ->
@@ -455,11 +519,13 @@ fun SetupAndVisionScreen(
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("CAMERA VISION AI", color = RoseColors.RosePrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    StudioBtn(if (showCameraPreview) "Hide" else "Open", RoseColors.RosePrimary, enabled = hasCameraPerm) {
+                                    StudioBtn(if (showCameraPreview) "Hide" else "Open", RoseColors.RosePrimary, enabled = hasCameraPerm && !isGuestLocked) {
                                         showCameraPreview = !showCameraPreview
                                     }
                                 }
-                                if (!hasCameraPerm) {
+                                if (isGuestLocked) {
+                                    Text("Locked in Guest Mode — verify Owner to use Camera Vision AI.", color = RoseColors.Warning, fontSize = 11.sp)
+                                } else if (!hasCameraPerm) {
                                     Text("Tap 'Grant Mic/Cam' above to enable live camera analysis.", color = RoseColors.TextMuted, fontSize = 11.sp)
                                 } else if (showCameraPreview) {
                                     AndroidView(
@@ -496,20 +562,47 @@ fun SetupAndVisionScreen(
                                                 override fun onCaptureSuccess(image: ImageProxy) {
                                                     scope.launch {
                                                         val b64 = withContext(Dispatchers.IO) {
+                                                            var rawBmp: Bitmap? = null
+                                                            var rotatedBmp: Bitmap? = null
+                                                            var scaledBmp: Bitmap? = null
                                                             try {
                                                                 val buf = image.planes[0].buffer
                                                                 val bytes = ByteArray(buf.remaining())
                                                                 buf.get(bytes)
-                                                                val rawBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+                                                                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+                                                                rawBmp = decoded
+                                                                val rotation = image.imageInfo.rotationDegrees
+                                                                val upright = if (rotation != 0) {
+                                                                    val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                                                                    Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also {
+                                                                        rotatedBmp = it
+                                                                    }
+                                                                } else {
+                                                                    decoded
+                                                                }
                                                                 val maxSide = 768f
-                                                                val scale = (maxSide / maxOf(rawBmp.width, rawBmp.height)).coerceAtMost(1f)
-                                                                val scaled = if (scale < 1f) {
-                                                                    Bitmap.createScaledBitmap(rawBmp, (rawBmp.width * scale).toInt(), (rawBmp.height * scale).toInt(), true)
-                                                                } else rawBmp
+                                                                val scale = (maxSide / maxOf(upright.width, upright.height)).coerceAtMost(1f)
+                                                                val finalBmp = if (scale < 1f) {
+                                                                    Bitmap.createScaledBitmap(
+                                                                        upright,
+                                                                        (upright.width * scale).toInt().coerceAtLeast(1),
+                                                                        (upright.height * scale).toInt().coerceAtLeast(1),
+                                                                        true
+                                                                    ).also { scaledBmp = it }
+                                                                } else {
+                                                                    upright
+                                                                }
                                                                 val out = ByteArrayOutputStream()
-                                                                scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                                                                finalBmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
                                                                 Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                                                             } finally {
+                                                                if (scaledBmp != null && scaledBmp !== rotatedBmp && scaledBmp !== rawBmp) {
+                                                                    scaledBmp?.recycle()
+                                                                }
+                                                                if (rotatedBmp != null && rotatedBmp !== rawBmp) {
+                                                                    rotatedBmp?.recycle()
+                                                                }
+                                                                rawBmp?.recycle()
                                                                 image.close()
                                                             }
                                                         }
@@ -545,74 +638,101 @@ fun SetupAndVisionScreen(
                         GlassCard(accent = RoseColors.Success, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("MULTI-USER VOICE PROFILES", color = RoseColors.Success, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                                Text("Tap Enroll while speaking clearly for 2s. Sensitive actions always require Android Biometric/PIN.", color = RoseColors.TextMuted, fontSize = 10.sp)
-                                users.forEach { user ->
-                                    GlassCard(accent = if (user.id == activeUser.id) RoseColors.Success else RoseColors.GlassBorder, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
-                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                Text("${user.displayName} (${user.role.label})", color = RoseColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                                LuminousBadge(if (user.voiceSignature.isNotEmpty()) "VOICE READY" else "NO VOICE", if (user.voiceSignature.isNotEmpty()) RoseColors.Success else RoseColors.TextMuted)
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                StudioBtn(if (user.id == activeUser.id) "Active" else "Switch", RoseColors.Success) { onActiveUserChanged(user) }
-                                                StudioBtn(if (isRecordingVoice) "Recording..." else "Enroll Voice", RoseColors.FridayCyan, enabled = !isRecordingVoice) {
-                                                    if (!hasMicPerm) {
-                                                        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                                                    } else {
-                                                        isRecordingVoice = true
-                                                        statusNote = "Speak clearly for 2 seconds to enroll ${user.displayName}..."
-                                                        scope.launch {
-                                                            val res = withContext(Dispatchers.IO) { app.voiceEngine.captureVoiceSignature(2200) }
-                                                            res.onSuccess { vec ->
-                                                                val updated = user.copy(voiceSignature = vec)
-                                                                app.db.upsertUser(updated)
-                                                                if (activeUser.id == updated.id) onActiveUserChanged(updated)
-                                                                statusNote = "Enrolled voice profile for ${user.displayName}!"
-                                                                tick++
-                                                            }.onFailure { e -> statusNote = e.message ?: "Voice enrollment failed." }
-                                                            isRecordingVoice = false
+                                if (isGuestLocked) {
+                                    Text(
+                                        "Guest Lock is active. Profile switching, enrollment, and guest management require Owner verification.",
+                                        color = RoseColors.Warning,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                    StudioBtn("Unlock Owner", RoseColors.UltronCrimson) { onRequestUnlockOwner() }
+                                } else {
+                                    Text("Tap Enroll while speaking clearly for 2s. Sensitive actions always require Android Biometric/PIN.", color = RoseColors.TextMuted, fontSize = 10.sp)
+                                    users.forEach { user ->
+                                        GlassCard(accent = if (user.id == activeUser.id) RoseColors.Success else RoseColors.GlassBorder, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text("${user.displayName} (${user.role.label})", color = RoseColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                    LuminousBadge(if (user.voiceSignature.isNotEmpty()) "VOICE READY" else "NO VOICE", if (user.voiceSignature.isNotEmpty()) RoseColors.Success else RoseColors.TextMuted)
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    StudioBtn(if (user.id == activeUser.id) "Active" else "Switch", RoseColors.Success) { onActiveUserChanged(user) }
+                                                    StudioBtn(if (isRecordingVoice) "Recording..." else "Enroll Voice", RoseColors.FridayCyan, enabled = !isRecordingVoice) {
+                                                        if (!hasMicPerm) {
+                                                            permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                                        } else {
+                                                            isRecordingVoice = true
+                                                            statusNote = "Speak clearly for 2 seconds to enroll ${user.displayName}..."
+                                                            scope.launch {
+                                                                val res = withContext(Dispatchers.IO) { app.voiceEngine.captureVoiceSignature(2200) }
+                                                                res.onSuccess { vec ->
+                                                                    val updated = user.copy(voiceSignature = vec)
+                                                                    withContext(Dispatchers.IO) { app.db.upsertUser(updated) }
+                                                                    if (activeUser.id == updated.id) onActiveUserChanged(updated)
+                                                                    statusNote = "Enrolled voice profile for ${user.displayName}!"
+                                                                    tick++
+                                                                }.onFailure { e -> statusNote = e.message ?: "Voice enrollment failed." }
+                                                                isRecordingVoice = false
+                                                            }
+                                                        }
+                                                    }
+                                                    if (user.id != "owner-raza") {
+                                                        StudioBtn("Remove", RoseColors.UltronCrimson) {
+                                                            scope.launch {
+                                                                val deleted = withContext(Dispatchers.IO) { app.db.deleteUser(user.id) }
+                                                                if (deleted) {
+                                                                    if (activeUser.id == user.id) {
+                                                                        users.firstOrNull { it.id == "owner-raza" }?.let(onActiveUserChanged)
+                                                                    }
+                                                                    statusNote = "Removed guest ${user.displayName}."
+                                                                    tick++
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                                StudioBtn("Test Speaker Match", RoseColors.JarvisGold, enabled = !isRecordingVoice) {
-                                    if (!hasMicPerm) {
-                                        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                                    } else {
-                                        isRecordingVoice = true
-                                        statusNote = "Speak for 2 seconds to identify speaker..."
-                                        scope.launch {
-                                            val res = withContext(Dispatchers.IO) { app.voiceEngine.captureVoiceSignature(2200) }
-                                            res.onSuccess { vec ->
-                                                val match = SpeakerMatcher.identify(vec.toFloatArray(), users, threshold = 0.85f)
-                                                if (match != null) {
-                                                    onActiveUserChanged(match.profile)
-                                                    statusNote = "Matched ${match.profile.displayName} (${(match.confidence * 100).toInt()}%)!"
-                                                } else {
-                                                    statusNote = "No enrolled voice matched above 85%."
-                                                }
-                                            }.onFailure { e -> statusNote = e.message ?: "Test failed." }
-                                            isRecordingVoice = false
+                                    StudioBtn("Test Speaker Match", RoseColors.JarvisGold, enabled = !isRecordingVoice) {
+                                        if (!hasMicPerm) {
+                                            permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                        } else {
+                                            isRecordingVoice = true
+                                            statusNote = "Speak for 2 seconds to identify speaker..."
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) { app.voiceEngine.captureVoiceSignature(2200) }
+                                                res.onSuccess { vec ->
+                                                    val match = SpeakerMatcher.identify(vec.toFloatArray(), users, threshold = 0.85f)
+                                                    if (match != null) {
+                                                        onActiveUserChanged(match.profile)
+                                                        statusNote = "Matched ${match.profile.displayName} (${(match.confidence * 100).toInt()}%)!"
+                                                    } else {
+                                                        statusNote = "No enrolled voice matched above 85%."
+                                                    }
+                                                }.onFailure { e -> statusNote = e.message ?: "Test failed." }
+                                                isRecordingVoice = false
+                                            }
                                         }
                                     }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    RoseHudInput(newGuestName, { newGuestName = it }, "Add authorized guest name", RoseColors.Success, modifier = Modifier.weight(1f))
-                                    StudioBtn("Add", RoseColors.Success, enabled = newGuestName.isNotBlank()) {
-                                        val guest = UserProfile(
-                                            id = "guest-${newGuestName.trim().lowercase().replace(" ", "-")}",
-                                            displayName = newGuestName.trim(),
-                                            role = AccessLevel.TRUSTED_GUEST,
-                                            grantedCapabilities = setOf(RoseCapability.CHAT, RoseCapability.OPEN_APPS, RoseCapability.WEB_RESEARCH),
-                                            communicationStyle = "Friendly and concise within guest limits"
-                                        )
-                                        app.db.upsertUser(guest)
-                                        newGuestName = ""
-                                        statusNote = "Added guest ${guest.displayName}."
-                                        tick++
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        RoseHudInput(newGuestName, { newGuestName = it }, "Add authorized guest name", RoseColors.Success, modifier = Modifier.weight(1f))
+                                        StudioBtn("Add", RoseColors.Success, enabled = newGuestName.isNotBlank()) {
+                                            val cleanName = newGuestName.trim()
+                                            val guest = UserProfile(
+                                                id = RoseBackupCodec.sanitizeGuestId(cleanName),
+                                                displayName = cleanName,
+                                                role = AccessLevel.TRUSTED_GUEST,
+                                                grantedCapabilities = setOf(RoseCapability.CHAT, RoseCapability.OPEN_APPS, RoseCapability.WEB_RESEARCH),
+                                                communicationStyle = "Friendly and concise within guest limits"
+                                            )
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { app.db.upsertUser(guest) }
+                                                newGuestName = ""
+                                                statusNote = "Added guest ${guest.displayName} (${guest.id})."
+                                                tick++
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -621,38 +741,131 @@ fun SetupAndVisionScreen(
                 }
 
                 SetupTab.MEMORY -> {
-                    // Saved Workspace Files (created HTML/CSS/JS pages & skills!)
-                    item {
-                        GlassCard(accent = RoseColors.JarvisGold, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("WORKSPACE FILES (${workspaceFiles.size})", color = RoseColors.JarvisGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                if (workspaceFiles.isEmpty()) {
-                                    Text("Ask JARVIS in Talk: \"Build a dark sci-fi landing page\" — ROSE will save real files here & preview them!", color = RoseColors.TextMuted, fontSize = 10.5.sp)
-                                } else {
-                                    workspaceFiles.take(15).forEach { f ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(f.relativePath, color = RoseColors.TextPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                                Text("${f.sizeBytes} bytes", color = RoseColors.TextMuted, fontSize = 9.5.sp)
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                if (f.isHtml) {
-                                                    StudioBtn("Preview", RoseColors.FridayCyan) { onPreviewFile(f.relativePath) }
+                    if (isGuestLocked) {
+                        item {
+                            GlassCard(accent = RoseColors.UltronCrimson, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("PRIVATE DATA LOCKED", color = RoseColors.UltronCrimson, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Guest Lock is active. Workspace files, memories, learned apps, backups, and Termux self-editing require Owner verification.",
+                                        color = RoseColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                    StudioBtn("Unlock Owner", RoseColors.UltronCrimson) { onRequestUnlockOwner() }
+                                }
+                            }
+                        }
+                    } else {
+                        // Saved Workspace Files (created HTML/CSS/JS pages & skills!)
+                        item {
+                            GlassCard(accent = RoseColors.JarvisGold, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("WORKSPACE FILES (${workspaceFiles.size})", color = RoseColors.JarvisGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    if (workspaceFiles.isEmpty()) {
+                                        Text("Ask JARVIS in Talk: \"Build a dark sci-fi landing page\" — ROSE will save real files here & preview them!", color = RoseColors.TextMuted, fontSize = 10.5.sp)
+                                    } else {
+                                        workspaceFiles.take(15).forEach { f ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(f.relativePath, color = RoseColors.TextPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                                    Text("${f.sizeBytes} bytes", color = RoseColors.TextMuted, fontSize = 9.5.sp)
                                                 }
-                                                StudioBtn("Save↓", RoseColors.Success) {
-                                                    val res = app.workspaceStore.exportToDownloads(f.relativePath)
-                                                    statusNote = res.fold(
-                                                        onSuccess = { "Exported to $it" },
-                                                        onFailure = { it.message ?: "Export failed" }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    if (f.isHtml) {
+                                                        StudioBtn("Preview", RoseColors.FridayCyan) { onPreviewFile(f.relativePath) }
+                                                    }
+                                                    StudioBtn("Save↓", RoseColors.Success) {
+                                                        scope.launch {
+                                                            val res = withContext(Dispatchers.IO) { app.workspaceStore.exportToDownloads(f.relativePath) }
+                                                            statusNote = res.fold(
+                                                                onSuccess = { "Exported to $it" },
+                                                                onFailure = { it.message ?: "Export failed" }
+                                                            )
+                                                        }
+                                                    }
+                                                    StudioBtn("Del", RoseColors.UltronCrimson) {
+                                                        scope.launch {
+                                                            withContext(Dispatchers.IO) { app.workspaceStore.deleteFile(f.relativePath) }
+                                                            app.notifyWorkspaceChanged()
+                                                            tick++
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Portable No-Secret Backup & Restore
+                        item {
+                            GlassCard(accent = RoseColors.Success, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("PORTABLE BACKUP (NO SECRETS)", color = RoseColors.Success, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Exports memories, learned apps, lessons, profiles, and Marketplace state as JSON. API keys are never included.",
+                                        color = RoseColors.TextMuted,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StudioBtn("Export JSON", RoseColors.Success) {
+                                            scope.launch {
+                                                val msg = withContext(Dispatchers.IO) {
+                                                    val bundle = app.db.exportBackupBundle(app.marketplace.listAll())
+                                                    val json = RoseBackupCodec.encode(bundle)
+                                                    val saved = app.workspaceStore.writeFile("rose-backup.json", json)
+                                                    saved.fold(
+                                                        onSuccess = {
+                                                            val dl = app.workspaceStore.exportToDownloads("rose-backup.json")
+                                                            dl.fold(
+                                                                onSuccess = { path -> "Backup saved to $path (no API keys included)." },
+                                                                onFailure = { "Saved rose-backup.json to workspace (Downloads export failed: ${it.message})." }
+                                                            )
+                                                        },
+                                                        onFailure = { "Backup save failed: ${it.message}" }
                                                     )
                                                 }
-                                                StudioBtn("Del", RoseColors.UltronCrimson) {
-                                                    app.workspaceStore.deleteFile(f.relativePath)
-                                                    app.notifyWorkspaceChanged()
+                                                app.notifyWorkspaceChanged()
+                                                statusNote = msg
+                                                tick++
+                                            }
+                                        }
+                                        StudioBtn("Copy Backup", RoseColors.FridayCyan) {
+                                            scope.launch {
+                                                val json = withContext(Dispatchers.IO) {
+                                                    RoseBackupCodec.encode(app.db.exportBackupBundle(app.marketplace.listAll()))
+                                                }
+                                                app.systemBridge.writeClipboard("ROSE Backup (No Secrets)", json)
+                                                statusNote = "Copied portable JSON backup (${json.length} chars) to clipboard."
+                                            }
+                                        }
+                                        StudioBtn("Restore Clip", RoseColors.JarvisGold) {
+                                            val raw = app.systemBridge.readClipboard()
+                                            if (raw.isBlank()) {
+                                                statusNote = "Clipboard is empty — copy a rose-backup.json first."
+                                            } else {
+                                                scope.launch {
+                                                    val outcome = withContext(Dispatchers.IO) {
+                                                        RoseBackupCodec.decode(raw).map { bundle ->
+                                                            val summary = app.db.importBackupBundle(bundle)
+                                                            val exts = app.db.listExtensions()
+                                                            if (exts.isNotEmpty()) app.marketplace.replaceAll(exts)
+                                                            app.selfImprovement.replaceAll(app.db.listLessons(limit = 200))
+                                                            app.db.logSecurityEvent("BACKUP_RESTORE", summary.take(120))
+                                                            summary
+                                                        }
+                                                    }
+                                                    statusNote = outcome.fold(
+                                                        onSuccess = { it },
+                                                        onFailure = { "Restore rejected: ${it.message}" }
+                                                    )
                                                     tick++
                                                 }
                                             }
@@ -661,35 +874,76 @@ fun SetupAndVisionScreen(
                                 }
                             }
                         }
-                    }
 
-                    item {
-                        GlassCard(accent = RoseColors.FridayCyan, modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("TERMUX SAFE SELF-EDIT BRANCH", color = RoseColors.FridayCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Text(app.termuxBridge.selfEditScript(), color = RoseColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                                StudioBtn("Copy Self-Edit Script", RoseColors.FridayCyan) {
-                                    app.systemBridge.writeClipboard("ROSE Self-Edit", app.termuxBridge.selfEditScript())
-                                    statusNote = "Copied safe git-branch script to clipboard."
+                        // Termux Safe Self-Edit Branch with Diff & Revert Actions
+                        item {
+                            GlassCard(accent = RoseColors.FridayCyan, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("TERMUX SAFE SELF-EDIT BRANCH", color = RoseColors.FridayCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(app.termuxBridge.selfEditScript(), color = RoseColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        StudioBtn("Copy Script", RoseColors.FridayCyan) {
+                                            app.systemBridge.writeClipboard("ROSE Self-Edit", app.termuxBridge.selfEditScript())
+                                            statusNote = "Copied safe git-branch script to clipboard."
+                                        }
+                                        StudioBtn("Status & Diff", RoseColors.JarvisGold) {
+                                            onRunTermuxCommand(app.termuxBridge.statusAndDiffCommand())
+                                        }
+                                        StudioBtn("Revert Changes", RoseColors.UltronCrimson) {
+                                            onRunTermuxCommand(app.termuxBridge.revertSelfEditCommand())
+                                        }
+                                    }
+                                    Text(
+                                        "Diff & Revert open ULTRON's Biometric/PIN gate in Talk and stream real Termux output back.",
+                                        color = RoseColors.TextMuted,
+                                        fontSize = 9.5.sp
+                                    )
                                 }
                             }
                         }
-                    }
 
-                    item {
-                        GlassCard(accent = RoseColors.UltronCrimson, modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("MEMORIES (${memories.size}) • LEARNED APPS (${learnedApps.size})", color = RoseColors.UltronCrimson, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                memories.take(6).forEach { m -> Text("• ${m.content}", color = RoseColors.TextPrimary, fontSize = 11.sp) }
-                                if (memories.isEmpty()) Text("Say 'Remember ...' in Talk tab to save notes.", color = RoseColors.TextMuted, fontSize = 10.sp)
-                                Spacer(Modifier.height(6.dp))
-                                learnedApps.take(5).forEach { a -> Text("• ${a.appLabel} (${a.visitCount}x): ${a.knownElements.take(4).joinToString()}", color = RoseColors.TextMuted, fontSize = 10.sp) }
-                                Spacer(Modifier.height(6.dp))
-                                Text("Self-Improvement Lessons (${lessons.size}):", color = RoseColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                lessons.take(4).forEach { l -> Text("• ${l.problem} → ${l.improvement}", color = RoseColors.TextMuted, fontSize = 10.sp) }
-                                Spacer(Modifier.height(6.dp))
-                                Text("Security Log (${secEvents.size}):", color = RoseColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                secEvents.take(4).forEach { s -> Text("• [${s.eventType}] ${s.detail}", color = RoseColors.TextMuted, fontSize = 10.sp) }
+                        item {
+                            GlassCard(accent = RoseColors.UltronCrimson, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text("MEMORIES (${memories.size}) • LEARNED APPS (${learnedApps.size})", color = RoseColors.UltronCrimson, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    memories.take(8).forEach { m ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("• ${m.content}", color = RoseColors.TextPrimary, fontSize = 10.5.sp, modifier = Modifier.weight(1f).padding(end = 6.dp))
+                                            StudioBtn("×", RoseColors.UltronCrimson) {
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) { app.db.deleteMemory(m.id) }
+                                                    statusNote = "Deleted memory."
+                                                    tick++
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (memories.isEmpty()) Text("Say 'Remember ...' in Talk tab to save notes.", color = RoseColors.TextMuted, fontSize = 10.sp)
+                                    Spacer(Modifier.height(6.dp))
+                                    learnedApps.take(6).forEach { a ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "• ${a.appLabel} (${a.visitCount}x): ${a.knownElements.take(4).joinToString()}",
+                                                color = RoseColors.TextMuted,
+                                                fontSize = 10.sp,
+                                                modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                            )
+                                            StudioBtn("×", RoseColors.UltronCrimson) {
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) { app.db.deleteLearnedApp(a.packageName) }
+                                                    statusNote = "Removed learned map for ${a.appLabel}."
+                                                    tick++
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("Self-Improvement Lessons (${lessons.size}):", color = RoseColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    lessons.take(4).forEach { l -> Text("• ${l.problem} → ${l.improvement}", color = RoseColors.TextMuted, fontSize = 10.sp) }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("Security Log (${secEvents.size}):", color = RoseColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    secEvents.take(5).forEach { s -> Text("• [${s.eventType}] ${s.detail}", color = RoseColors.TextMuted, fontSize = 10.sp) }
+                                }
                             }
                         }
                     }

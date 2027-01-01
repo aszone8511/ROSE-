@@ -21,6 +21,7 @@ import com.rose.os.core.proactive.ProactiveBriefEngine
 import com.rose.os.core.proactive.ProactiveContext
 import com.rose.os.core.proactive.ProactiveSuggestion
 import com.rose.os.core.security.AccessLevel
+import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.UserProfile
 import com.rose.os.platform.AndroidToolExecutor
 import com.rose.os.platform.accessibility.RoseAccessibilityService
@@ -85,6 +86,9 @@ class RoseApplication : Application() {
     private val _workspaceRevision = MutableStateFlow(0)
     val workspaceRevision: StateFlow<Int> = _workspaceRevision.asStateFlow()
 
+    private val _isGuestLocked = MutableStateFlow(false)
+    val isGuestLocked: StateFlow<Boolean> = _isGuestLocked.asStateFlow()
+
     @Volatile
     var onWakeCommandReceived: ((CoreAgentId, String) -> Unit)? = null
 
@@ -145,6 +149,25 @@ class RoseApplication : Application() {
         }
     }
 
+    fun restrictedGuestProfile() = UserProfile(
+        id = "guest-session",
+        displayName = "Guest",
+        role = AccessLevel.LIMITED_GUEST,
+        grantedCapabilities = setOf(RoseCapability.CHAT, RoseCapability.LOCK_INFO),
+        communicationStyle = "Polite, concise, restricted to non-sensitive chat only"
+    )
+
+    fun enterGuestLockSession() {
+        _isGuestLocked.value = true
+        appScope.launch(Dispatchers.IO) {
+            db.logSecurityEvent("GUEST_SESSION_LOCKED", "Switched active session to restricted LIMITED_GUEST")
+        }
+    }
+
+    fun unlockOwnerSession() {
+        _isGuestLocked.value = false
+    }
+
     fun requestPreview(path: String) {
         _workspaceRevision.value += 1
         _pendingPreviewPath.value = path
@@ -165,8 +188,12 @@ class RoseApplication : Application() {
             return
         }
         // Fallback when UI Activity is not in foreground: run directly in appScope, save to DB, speak & notify!
-        val user = runCatching { db.listUsers().firstOrNull() }.getOrNull()
-            ?: UserProfile("owner-raza", "Raza", AccessLevel.OWNER)
+        val user = if (_isGuestLocked.value) {
+            restrictedGuestProfile()
+        } else {
+            runCatching { db.listUsers().firstOrNull() }.getOrNull()
+                ?: UserProfile("owner-raza", "Raza", AccessLevel.OWNER)
+        }
         appScope.launch(Dispatchers.IO) {
             db.saveChatMessage(true, core.name, user.displayName.uppercase(), command, "WAKE", emptyList())
             val res = orchestrator().handleMessage(command, user, preferredCore = core)

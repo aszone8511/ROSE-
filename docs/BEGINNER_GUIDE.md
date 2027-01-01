@@ -1,4 +1,4 @@
-# ROSE OS — Beginner Setup Guide (`v5.0.0-forge1`)
+# ROSE OS — Beginner Setup Guide (`v6.0.0-sentinel1`)
 
 Welcome, Raza! This guide takes 2 minutes directly on your Android phone (zero laptop, \$0 budget).
 
@@ -60,7 +60,10 @@ After ROSE finishes speaking, you have a **15-second follow-up window** to keep 
 
 ## Step 5: Explore More
 
-- **Camera Vision AI:** `Studio → Phone → CAMERA VISION AI → Open → Analyze Scene`
+- **Camera Vision AI:** `Studio → Phone → CAMERA VISION AI → Open → Analyze Scene` (now automatically rotates upright!)
+- **Guest Lock Mode:** Tap `Lock Overlay → Guest Mode` when handing your phone to someone — private files, notifications, memory, camera, voice profiles & Termux stay blocked until you verify with fingerprint/PIN.
+- **Portable Backup (No Secrets):** `Studio → Memory → PORTABLE BACKUP` lets you export `rose-backup.json` to `Downloads/ROSE/` or copy/restore via clipboard without ever exporting API keys.
+- **Termux Diff & Revert:** `Studio → Memory → TERMUX SAFE SELF-EDIT BRANCH` includes one-tap **Status & Diff** and **Revert Changes** (both gated by **ULTRON** biometric/PIN approval).
 - **2D Blueprint Office:** Say **`Open the office`**, tap any bay, and tap **`Send Task →`**
 - **3D Neural Galaxy:** Say **`Show me the whole structure`**, check live status pills & tap department focus chips
 - **Orb Home Launcher:** Tap the orb to spin real app icons · **Hold the orb** for instant voice · Set ROSE as Home App in `Studio → Phone → Set Home App`

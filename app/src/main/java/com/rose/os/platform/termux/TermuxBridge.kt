@@ -81,8 +81,14 @@ class TermuxBridge(private val context: Context) {
         cd ~/ROSE- || git clone https://github.com/aszone8511/ROSE-.git ~/ROSE-
         cd ~/ROSE-
         git fetch origin
-        git checkout -b $branchName
+        git checkout -B $branchName
         # Edit files with AntiGem / Antigravity / Claude, then verify:
         gradle testDebugUnitTest
     """.trimIndent()
+
+    fun statusAndDiffCommand(): String =
+        "cd ~/ROSE- && echo '=== BRANCH ===' && git status -sb && echo '=== DIFF ===' && git diff --stat && git diff --no-color | head -n 120"
+
+    fun revertSelfEditCommand(): String =
+        "cd ~/ROSE- && git checkout -- . && git clean -fd && git checkout main && git status -sb"
 }

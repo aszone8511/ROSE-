@@ -1,28 +1,27 @@
-# ROSE OS — FORGE Edition (`v5.0.0-forge1`)
+# ROSE OS — SENTINEL Edition (`v6.0.0-sentinel1`)
 
 **Project ROSE** is a free, open-source, phone-first Android AI assistant, **circular home screen launcher**, and **biometric lock screen overlay** — built with **Kotlin + Jetpack Compose + Material 3** (`minSdk 26`, `targetSdk 35`) and **zero paid dependencies**.
 
 ---
 
-## What's New in `v5.0.0-forge1` (FORGE Edition)
+## What's New in `v6.0.0-sentinel1` (SENTINEL Edition)
 
-### Production Reliability, Security & Grounded Memory
-- **Real Biometric Approval Gate**: `MainActivity` now runs native `BiometricPrompt` (`BIOMETRIC_STRONG` + `DEVICE_CREDENTIAL` PIN fallback) when `ULTRON` gates sensitive actions (`termux_run`, self-editing), logs outcomes to `security_events`, and replays the exact approved command automatically.
-- **Live Termux Result Streaming**: `TermuxResultReceiver` stdout/stderr/exit codes now stream straight into Talk and persist to SQLite instead of being silently dropped.
-- **Grounded AI Context & Restart Continuity**: Every cloud AI prompt now receives your top saved memories, learned installed app structures, and active `SKILL.md` skills — and the orchestrator re-seeds the last 16 saved chat turns on relaunch so ROSE remembers your ongoing project.
-- **SQLite DB v3 (Non-Destructive Migration)**: Chat file/preview attachment cards (`saved_files`, `preview_path`) and **Marketplace rollback snapshots** (`marketplace_snapshots`) now survive app restarts.
-- **Reactive Capability Marketplace & Honest GitHub Diagnostics**: `MarketplaceScreen` collects live `StateFlow`s (`entriesFlow`, `snapshotsFlow`) so chat-triggered `github_search` / `create_skill` updates appear immediately, and HTTP 403/429 rate-limit errors surface clearly instead of claiming "no repos found".
-- **Smooth Mic Handoff & Core-Colored Overlay Pill**: Manual voice taps pause and resume `RoseVoiceService` cleanly to prevent `ERROR_RECOGNIZER_BUSY` contention, and the floating cross-app HUD pill matches each core agent's signature color (`ROSE` pink, `FRIDAY` cyan, `JARVIS` gold, `ULTRON` crimson).
-- **Hardened Accessibility & Off-Main DB Writes**: `RoseAccessibilityService` throttles noisy UI events (400 ms snapshot / 1.5 s per-app learn cooldown), wraps node calls against stale UI trees, and writes learned app structures on `Dispatchers.IO`.
-- **In-Talk Workspace Files Picker & WebView Hardening**: Tap the new folder icon right in Talk to preview, export, or delete workspace files; `HtmlPreviewOverlay` now destroys its `WebView` via `DisposableEffect` and shows a dismissible banner on JavaScript runtime errors.
-- **Backup & Lint Hygiene**: Added `backup_rules.xml` (`fullBackupContent`) for API 26–30 parity and cleaned obsolete SDK qualifiers.
+### Security Enforcement, Portable Backups & Lifecycle Polish
+- **Enforced Guest Lock End-to-End**: Selecting Guest Mode on the lock screen now locks the active app session to `LIMITED_GUEST` across Home, Talk, background wake commands, Camera Vision AI, Notification Digest, Voice profiles, Memory, Workspace Files, and Termux — displaying a tap-to-unlock Owner biometric banner until verified.
+- **Hardened Transport, Broadcast & Permission Surface**: Made `TermuxResultReceiver` private (`android:exported="false"`), replaced global cleartext traffic with `network_security_config.xml` (HTTPS everywhere; HTTP allowed only for `localhost`/`127.0.0.1`/`10.0.2.2` local MCP servers), and removed 6 unused Android permissions.
+- **Portable No-Secret JSON Backup & Restore**: New `RoseBackupCodec` exports memories, learned app maps, lessons, user profiles, and Marketplace state to `rose-backup.json` (workspace + `Downloads/ROSE/`) or clipboard — explicitly omitting API keys — and merges safely on restore while preventing non-owner profiles from escalating to `OWNER`.
+- **Termux Self-Edit Diff & Revert Controls**: Added `Status & Diff` and `Revert Changes` actions in `Studio → Memory` routed through **ULTRON**'s `BiometricPrompt`/PIN gate with live stdout/stderr/exit-code streaming into Talk, plus safer `git checkout -B` scripts.
+- **CameraX Rotation Fix & Memory Hygiene**: Vision AI now rotates captured frames using `image.imageInfo.rotationDegrees` before downscaling and recycles intermediate `Bitmap` objects in `finally`.
+- **Studio Lifecycle, Async Loading & Data Cleanup**: Control Studio now refreshes Mic/Camera/Overlay/Battery/Termux status on `ON_RESUME`, loads SQLite/workspace data on `Dispatchers.IO`, derives the AI key badge reactively, sanitizes new guest IDs, and adds delete buttons for memories, learned apps, and non-owner guests.
+- **Notification Listener & CI Modernization**: `RoseNotificationListenerService` ignores ROSE's own alerts, reads `EXTRA_BIG_TEXT`, deduplicates alerts, and guards clipboard reads; `AiRouter` points to `Studio → AI Brain`; GitHub Actions updated to current verified releases.
 
 ---
 
-## Core Capabilities (Preserved from `v4.0` APEX & `v3.0` Aura)
-- **Hands-Free Cross-App Wake-Word Voice** (`Hey Rose`, `Hey Jarvis`, `Hey Friday`, `Hey Ultron`) with 15s follow-up window, floating overlay pill, and persistent notification Pause/Stop controls.
+## Core Capabilities (Preserved from `v5.0` FORGE, `v4.0` APEX & `v3.0` Aura)
+- **Real Biometric Approval Gate, Live Termux Streaming, Grounded Memory & DB v3 Persistence** (chat attachment cards + Marketplace rollback snapshots).
+- **Hands-Free Cross-App Wake-Word Voice** (`Hey Rose`, `Hey Jarvis`, `Hey Friday`, `Hey Ultron`) with smooth manual mic handoff, 15s follow-up window, core-colored floating overlay pill, and persistent notification Pause/Stop controls.
 - **Live Progress Stream + Interrupt & Mid-Task Steering** with `STOP` and unlocked input/mic while tasks run.
-- **Real File Creation + Auto-Extraction + Sandboxed Live HTML Preview** (Mobile/Desktop + Code/Preview + Reload + Copy + `Downloads/ROSE/` export).
+- **Real File Creation + Auto-Extraction + Sandboxed Live HTML Preview** (Mobile/Desktop + Code/Preview + Reload + Copy + `Downloads/ROSE/` export + JS error console banner).
 - **96-Particle Swirling HUD**, **3 Core Agents + 10 Departments / 100 Sub-Agents**, **2D Blueprint Office**, **3D Neural Galaxy**, **CameraX Vision AI**, and **Proactive Whisper Pill**.
 - **Cloud AI Connection (Zero Ollama)**: 1-tap **Smart Connect** for **OpenRouter** (`openrouter/free`), **Google Gemini** (`gemini-helium`), **Groq** (`openai/gpt-oss-120b`), **NVIDIA NIM**, and **Custom OpenAI-compatible** APIs.
 

@@ -100,8 +100,8 @@ class LockScreenActivity : FragmentActivity() {
                     onOwnerUnlock = { promptBiometricUnlock(app) },
                     onGuestAccess = {
                         guestMode = true
-                        statusMessage = "Guest mode active — private data & studio stay locked."
-                        app.db.logSecurityEvent("GUEST_ACCESS", "Guest mode opened on lock overlay")
+                        app.enterGuestLockSession()
+                        statusMessage = "Guest Mode enforced — private memory, files & Termux are locked."
                     },
                     onExit = { finish() }
                 )
@@ -125,6 +125,7 @@ class LockScreenActivity : FragmentActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     app.db.logSecurityEvent("OWNER_UNLOCK", "Owner authenticated via Android BiometricPrompt")
+                    app.unlockOwnerSession()
                     guestMode = false
                     failedAttempts = 0
                     finish()

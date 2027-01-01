@@ -301,7 +301,7 @@ class AiRouter(
         if (eligible.isEmpty()) {
             return AiCompletionResult(
                 success = false,
-                text = "No cloud AI provider is connected yet. Open More → AI Brain, paste any free API key (OpenRouter, Gemini, Groq, or NVIDIA), and tap Smart Connect.",
+                text = "No cloud AI provider is connected yet. Open Studio → AI Brain, paste any free API key (OpenRouter, Gemini, Groq, or NVIDIA), and tap Smart Connect.",
                 error = "NO_PROVIDER_CONFIGURED"
             )
         }
@@ -799,6 +799,13 @@ class SelfImprovementEngine(initialLessons: List<LessonEntry> = emptyList()) {
     }
 
     fun lessons(): List<LessonEntry> = synchronized(lock) { entries.toList() }
+
+    fun replaceAll(newLessons: List<LessonEntry>) {
+        synchronized(lock) {
+            entries.clear()
+            entries.addAll(newLessons.sortedByDescending { it.createdAtMs })
+        }
+    }
 
     fun buildPromptHints(limit: Int = 5): String {
         val top = synchronized(lock) { entries.take(limit) }
