@@ -163,9 +163,16 @@ object SecurityAuditor {
 }
 
 class CapabilityMarketplaceStore(seedDefaults: Boolean = true) {
+    private val lock = Any()
     private val entries = linkedMapOf<String, ExtensionEntry>()
     private val snapshots = mutableListOf<MarketplaceSnapshot>()
     private val history = mutableListOf<LifecycleHistoryEvent>()
+
+    private val _entriesFlow = kotlinx.coroutines.flow.MutableStateFlow<List<ExtensionEntry>>(emptyList())
+    val entriesFlow: kotlinx.coroutines.flow.StateFlow<List<ExtensionEntry>> = _entriesFlow
+
+    private val _snapshotsFlow = kotlinx.coroutines.flow.MutableStateFlow<List<MarketplaceSnapshot>>(emptyList())
+    val snapshotsFlow: kotlinx.coroutines.flow.StateFlow<List<MarketplaceSnapshot>> = _snapshotsFlow
 
     private val allowedTransitions = mapOf(
         ExtensionStatus.DISCOVERED to setOf(ExtensionStatus.ANALYZED, ExtensionStatus.FAILED),
@@ -185,51 +192,80 @@ class CapabilityMarketplaceStore(seedDefaults: Boolean = true) {
         }
     }
 
-    fun upsert(entry: ExtensionEntry) {
-        entries[entry.id] = entry
-        history.add(LifecycleHistoryEvent(entry.id, null, entry.status, "Registered"))
+    private fun publishLocked() {
+        _entriesFlow.value = entries.values.toList()
+        _snapshotsFlow.value = snapshots.toList().reversed()
     }
 
-    fun get(id: String): ExtensionEntry? = entries[id]
+    fun upsert(entry: ExtensionEntry) {
+        synchronized(lock) {
+            entries[entry.id] = entry
+            history.add(LifecycleHistoryEvent(entry.id, null, entry.status, "Registered"))
+            publishLocked()
+        }
+    }
 
-    fun listAll(): List<ExtensionEntry> = entries.values.toList()
+    fun get(id: String): ExtensionEntry? = synchronized(lock) { entries[id] }
+
+    fun listAll(): List<ExtensionEntry> = synchronized(lock) { entries.values.toList() }
 
     fun replaceAll(saved: List<ExtensionEntry>) {
         if (saved.isEmpty()) return
-        entries.clear()
-        saved.forEach { entries[it.id] = it }
+        synchronized(lock) {
+            entries.clear()
+            saved.forEach { entries[it.id] = it }
+            publishLocked()
+        }
     }
 
-    fun history(): List<LifecycleHistoryEvent> = history.toList().reversed()
+    fun replaceSnapshots(saved: List<MarketplaceSnapshot>) {
+        synchronized(lock) {
+            snapshots.clear()
+            snapshots.addAll(saved.sortedBy { it.timestampMs }.takeLast(12))
+            publishLocked()
+        }
+    }
+
+    fun history(): List<LifecycleHistoryEvent> = synchronized(lock) { history.toList().reversed() }
 
     fun transition(id: String, target: ExtensionStatus, reason: String): Boolean {
-        val current = entries[id] ?: return false
-        val allowed = allowedTransitions[current.status].orEmpty()
-        if (target !in allowed) return false
-        entries[id] = current.copy(status = target, lastMessage = reason)
-        history.add(LifecycleHistoryEvent(id, current.status, target, reason))
-        return true
+        synchronized(lock) {
+            val current = entries[id] ?: return false
+            val allowed = allowedTransitions[current.status].orEmpty()
+            if (target !in allowed) return false
+            entries[id] = current.copy(status = target, lastMessage = reason)
+            history.add(LifecycleHistoryEvent(id, current.status, target, reason))
+            publishLocked()
+            return true
+        }
     }
 
     fun saveSnapshot(label: String): MarketplaceSnapshot {
-        val snap = MarketplaceSnapshot(
-            id = "snap-${snapshots.size + 1}-${System.currentTimeMillis()}",
-            label = label,
-            timestampMs = System.currentTimeMillis(),
-            entries = entries.mapValues { it.value.copy() }
-        )
-        snapshots.add(snap)
-        return snap
+        synchronized(lock) {
+            val snap = MarketplaceSnapshot(
+                id = "snap-${snapshots.size + 1}-${System.currentTimeMillis()}",
+                label = label,
+                timestampMs = System.currentTimeMillis(),
+                entries = entries.mapValues { it.value.copy() }
+            )
+            snapshots.add(snap)
+            while (snapshots.size > 12) snapshots.removeAt(0)
+            publishLocked()
+            return snap
+        }
     }
 
-    fun snapshots(): List<MarketplaceSnapshot> = snapshots.toList().reversed()
+    fun snapshots(): List<MarketplaceSnapshot> = synchronized(lock) { snapshots.toList().reversed() }
 
     fun rollback(snapshotId: String): Boolean {
-        val snap = snapshots.firstOrNull { it.id == snapshotId } ?: return false
-        entries.clear()
-        snap.entries.forEach { (k, v) -> entries[k] = v.copy() }
-        history.add(LifecycleHistoryEvent("system", null, ExtensionStatus.ROLLED_BACK, "Rolled back to ${snap.label}"))
-        return true
+        synchronized(lock) {
+            val snap = snapshots.firstOrNull { it.id == snapshotId } ?: return false
+            entries.clear()
+            snap.entries.forEach { (k, v) -> entries[k] = v.copy() }
+            history.add(LifecycleHistoryEvent("system", null, ExtensionStatus.ROLLED_BACK, "Rolled back to ${snap.label}"))
+            publishLocked()
+            return true
+        }
     }
 
     private fun seedVerifiedResearchCandidates(): List<ExtensionEntry> = listOf(
@@ -321,20 +357,30 @@ data class GitHubRepoSummary(
 )
 
 class GitHubRepoClient(private val transport: HttpTransport) {
-    suspend fun searchRepositories(query: String, limit: Int = 8): List<GitHubRepoSummary> {
+    suspend fun searchRepositories(query: String, limit: Int = 8): List<GitHubRepoSummary> =
+        searchRepositoriesDetailed(query, limit).getOrDefault(emptyList())
+
+    suspend fun searchRepositoriesDetailed(query: String, limit: Int = 8): Result<List<GitHubRepoSummary>> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = "https://api.github.com/search/repositories?q=$encoded&per_page=$limit&sort=stars"
         val res = transport.get(
             url,
             mapOf(
                 "Accept" to "application/vnd.github+json",
-                "User-Agent" to "ROSE-OS-Android/1.0"
+                "User-Agent" to "ROSE-OS-Android/5.0"
             )
         )
-        if (res.code !in 200..299) return emptyList()
+        if (res.code !in 200..299) {
+            val detail = when (res.code) {
+                403, 429 -> "GitHub API rate limit hit (HTTP ${res.code}) — wait a minute and retry."
+                0 -> "Network error reaching GitHub API."
+                else -> "GitHub API error (HTTP ${res.code})."
+            }
+            return Result.failure(IllegalStateException(detail))
+        }
         return try {
             val items = JSONObject(res.body).optJSONArray("items") ?: JSONArray()
-            buildList {
+            val list = buildList {
                 for (i in 0 until items.length()) {
                     val obj = items.getJSONObject(i)
                     val licenseObj = obj.optJSONObject("license")
@@ -350,8 +396,9 @@ class GitHubRepoClient(private val transport: HttpTransport) {
                     )
                 }
             }
-        } catch (_: Exception) {
-            emptyList()
+            Result.success(list)
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Could not parse GitHub response: ${e.message}"))
         }
     }
 
@@ -361,7 +408,7 @@ class GitHubRepoClient(private val transport: HttpTransport) {
             url,
             mapOf(
                 "Accept" to "application/vnd.github.raw+json",
-                "User-Agent" to "ROSE-OS-Android/1.0"
+                "User-Agent" to "ROSE-OS-Android/5.0"
             )
         )
         return if (res.code in 200..299) res.body else ""

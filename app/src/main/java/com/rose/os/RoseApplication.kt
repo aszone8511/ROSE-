@@ -11,8 +11,11 @@ import com.rose.os.core.ai.FreeProviderPresets
 import com.rose.os.core.ai.SelfImprovementEngine
 import com.rose.os.core.ai.UrlConnectionTransport
 import com.rose.os.core.extensions.CapabilityMarketplaceStore
+import com.rose.os.core.extensions.ExtensionKind
+import com.rose.os.core.extensions.ExtensionStatus
 import com.rose.os.core.extensions.GitHubRepoClient
 import com.rose.os.core.extensions.McpJsonRpcClient
+import com.rose.os.core.orchestrator.ContextMemoryProvider
 import com.rose.os.core.orchestrator.RoseOrchestrator
 import com.rose.os.core.proactive.ProactiveBriefEngine
 import com.rose.os.core.proactive.ProactiveContext
@@ -105,6 +108,10 @@ class RoseApplication : Application() {
         if (persistedExt.isNotEmpty()) {
             marketplace.replaceAll(persistedExt)
         }
+        val persistedSnaps = runCatching { db.listMarketplaceSnapshots() }.getOrDefault(emptyList())
+        if (persistedSnaps.isNotEmpty()) {
+            marketplace.replaceSnapshots(persistedSnaps)
+        }
         selfImprovement = SelfImprovementEngine(runCatching { db.listLessons() }.getOrDefault(emptyList()))
         appLauncher = AppLauncherRepository(this)
         termuxBridge = TermuxBridge(this)
@@ -129,8 +136,12 @@ class RoseApplication : Application() {
         refreshProviderCache()
 
         RoseAccessibilityService.onAppStructureLearned = { pkg, labels ->
-            val appLabel = appLauncher.appLabelForPackage(pkg)
-            db.upsertLearnedApp(pkg, appLabel, labels)
+            appScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val appLabel = appLauncher.appLabelForPackage(pkg)
+                    db.upsertLearnedApp(pkg, appLabel, labels)
+                }
+            }
         }
     }
 
@@ -156,12 +167,24 @@ class RoseApplication : Application() {
         // Fallback when UI Activity is not in foreground: run directly in appScope, save to DB, speak & notify!
         val user = runCatching { db.listUsers().firstOrNull() }.getOrNull()
             ?: UserProfile("owner-raza", "Raza", AccessLevel.OWNER)
-        appScope.launch {
+        appScope.launch(Dispatchers.IO) {
             db.saveChatMessage(true, core.name, user.displayName.uppercase(), command, "WAKE", emptyList())
             val res = orchestrator().handleMessage(command, user, preferredCore = core)
+            if (res.savedFiles.isNotEmpty()) {
+                notifyWorkspaceChanged()
+            }
             val title = "${res.routedTo.name} · ${res.department.shortName.uppercase()}"
             val badge = if (res.ultronAudit.approved) "ULTRON OK" else "CHECK"
-            db.saveChatMessage(false, res.routedTo.name, title, res.replyText, badge, res.planSteps)
+            db.saveChatMessage(
+                fromUser = false,
+                agentName = res.routedTo.name,
+                title = title,
+                body = res.replyText,
+                badge = badge,
+                planSteps = res.planSteps,
+                savedFiles = res.savedFiles,
+                previewHtmlPath = res.previewHtmlPath
+            )
             voiceEngine.speak(res.replyText)
             onWakeReplyListener?.invoke(res.routedTo, res.replyText)
         }
@@ -236,6 +259,10 @@ class RoseApplication : Application() {
         runCatching { db.saveExtensions(marketplace.listAll()) }
     }
 
+    fun persistMarketplaceSnapshots() {
+        runCatching { db.saveMarketplaceSnapshots(marketplace.snapshots()) }
+    }
+
     fun aiRouter(): AiRouter = AiRouter(
         configs = _cachedProviders.value,
         transport = transport,
@@ -258,11 +285,30 @@ class RoseApplication : Application() {
             configuredAiCount = { readyProviderCount() },
             ownerName = { runCatching { db.listUsers().firstOrNull()?.displayName }.getOrNull() ?: "Raza" }
         )
+        val contextProvider = object : ContextMemoryProvider {
+            override fun topMemories(limit: Int): List<String> =
+                runCatching { db.listMemories(limit).map { it.content } }.getOrDefault(emptyList())
+
+            override fun learnedAppSummaries(limit: Int): List<String> =
+                runCatching {
+                    db.listLearnedApps().take(limit).map { "${it.appLabel}: ${it.knownElements.take(6).joinToString(", ")}" }
+                }.getOrDefault(emptyList())
+
+            override fun activeSkillSummaries(limit: Int): List<String> =
+                marketplace.listAll()
+                    .filter {
+                        it.kind == ExtensionKind.SKILL &&
+                            (it.status == ExtensionStatus.ACTIVE || it.status == ExtensionStatus.TESTED || it.status == ExtensionStatus.PREPARED)
+                    }
+                    .take(limit)
+                    .map { "${it.name}: ${it.description}" }
+        }
         return RoseOrchestrator(
             registry = registry,
             aiRouter = router,
             toolExecutor = executor,
-            selfImprovement = selfImprovement
+            selfImprovement = selfImprovement,
+            contextMemoryProvider = contextProvider
         ).also { sharedOrchestrator = it }
     }
 

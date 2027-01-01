@@ -44,6 +44,7 @@ import com.rose.os.core.security.SelectiveResponseGate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -173,6 +174,7 @@ class VoiceEngine(private val context: Context) {
         mainHandler.post {
             runCatching {
                 _voiceError.value = null
+                RoseVoiceService.pauseForManualListen()
                 speechRecognizer?.destroy()
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                     setRecognitionListener(object : RecognitionListener {
@@ -195,8 +197,10 @@ class VoiceEngine(private val context: Context) {
                                 SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that — try speaking closer."
                                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
                                 SpeechRecognizer.ERROR_NETWORK -> "Voice recognition needs internet on this phone."
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Mic was busy — tap once more to speak."
                                 else -> "Voice listen stopped (code $error)."
                             }
+                            RoseVoiceService.resumeAfterManualListen()
                         }
                         override fun onResults(results: Bundle?) {
                             _isListening.value = false
@@ -210,6 +214,7 @@ class VoiceEngine(private val context: Context) {
                                 extendAmbientWindow(15_000L)
                                 onResult(text)
                             }
+                            RoseVoiceService.resumeAfterManualListen()
                         }
                         override fun onPartialResults(partialResults: Bundle?) {}
                         override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -224,6 +229,7 @@ class VoiceEngine(private val context: Context) {
                 _isListening.value = false
                 _rmsLevel.value = 0f
                 _voiceError.value = "Could not start mic: ${e.message ?: "error"}"
+                RoseVoiceService.resumeAfterManualListen()
             }
         }
     }
@@ -233,6 +239,7 @@ class VoiceEngine(private val context: Context) {
             runCatching { speechRecognizer?.stopListening() }
             _isListening.value = false
             _rmsLevel.value = 0f
+            RoseVoiceService.resumeAfterManualListen()
         }
     }
 
@@ -314,6 +321,7 @@ class RoseVoiceService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
+    private var overlayBackground: GradientDrawable? = null
     private var overlayTitleView: TextView? = null
     private var overlayBodyView: TextView? = null
     private var hideOverlayRunnable: Runnable? = null
@@ -324,12 +332,13 @@ class RoseVoiceService : Service() {
 
     private val restartRunnable = Runnable {
         restartPending = false
-        if (_serviceRunning.value && !_paused.value) {
+        if (_serviceRunning.value && !_paused.value && !manualListenHold) {
             startWakeRecognizerLoop()
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeInstance = WeakReference(this)
         ensureChannels()
         when (intent?.action) {
             ACTION_STOP -> {
@@ -379,14 +388,14 @@ class RoseVoiceService : Service() {
 
         app?.voiceEngine?.initTts()
         app?.voiceEngine?.onTtsDone = {
-            if (_serviceRunning.value && !_paused.value) {
+            if (_serviceRunning.value && !_paused.value && !manualListenHold) {
                 scheduleRestart(350L)
             }
         }
         app?.onWakeReplyListener = { core, text ->
             mainHandler.post {
                 lastWokeAgent = core
-                showOverlayPill(core.name, text.take(150), autoHideMs = 10_000L)
+                showOverlayPill(core, text.take(150), autoHideMs = 10_000L)
                 pushReplyNotification(core.name, text.take(240))
             }
         }
@@ -395,14 +404,14 @@ class RoseVoiceService : Service() {
         return START_STICKY
     }
 
-    private fun scheduleRestart(delayMs: Long) {
-        if (restartPending || !_serviceRunning.value || _paused.value) return
+    internal fun scheduleRestart(delayMs: Long) {
+        if (restartPending || !_serviceRunning.value || _paused.value || manualListenHold) return
         restartPending = true
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.postDelayed(restartRunnable, delayMs)
     }
 
-    private fun stopWakeRecognizer() {
+    internal fun stopWakeRecognizer() {
         mainHandler.removeCallbacks(restartRunnable)
         restartPending = false
         mainHandler.post {
@@ -417,7 +426,7 @@ class RoseVoiceService : Service() {
 
     private fun startWakeRecognizerLoop() {
         val app = application as? RoseApplication ?: return
-        if (!_serviceRunning.value || _paused.value) return
+        if (!_serviceRunning.value || _paused.value || manualListenHold) return
         if (!app.voiceEngine.hasMicPermission() || !SpeechRecognizer.isRecognitionAvailable(this)) {
             _statusText.value = "Speech recognizer unavailable"
             return
@@ -445,6 +454,7 @@ class RoseVoiceService : Service() {
                         }
                         override fun onError(error: Int) {
                             app.voiceEngine.updateListeningState(false)
+                            if (manualListenHold) return
                             val backoff = when (error) {
                                 SpeechRecognizer.ERROR_NO_MATCH,
                                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 280L
@@ -466,7 +476,7 @@ class RoseVoiceService : Service() {
                             if (heard.isNotBlank()) {
                                 handleHeardPhrase(app, heard)
                             }
-                            if (!app.voiceEngine.isSpeaking.value) {
+                            if (!app.voiceEngine.isSpeaking.value && !manualListenHold) {
                                 scheduleRestart(300L)
                             }
                         }
@@ -508,7 +518,7 @@ class RoseVoiceService : Service() {
             app.voiceEngine.clearAmbientWindow()
             awaitingFollowUp = false
             app.onBackgroundStopCommand?.invoke()
-            showOverlayPill(targetCore.name, "Stopped current task.", autoHideMs = 3500L)
+            showOverlayPill(targetCore, "Stopped current task.", autoHideMs = 3500L)
             return
         }
 
@@ -523,33 +533,43 @@ class RoseVoiceService : Service() {
                 CoreAgentId.ULTRON -> "ULTRON online. State your request."
                 CoreAgentId.ROSE -> "I'm listening, Raza."
             }
-            showOverlayPill(targetCore.name, greeting, autoHideMs = 8_000L)
+            showOverlayPill(targetCore, greeting, autoHideMs = 8_000L)
             app.voiceEngine.speak(greeting)
             return
         }
 
         awaitingFollowUp = false
         app.voiceEngine.extendAmbientWindow(15_000L)
-        showOverlayPill(targetCore.name, "Working on: $cmd", autoHideMs = 18_000L)
+        showOverlayPill(targetCore, "Working on: $cmd", autoHideMs = 18_000L)
         updateNotification("${targetCore.name}: \"$cmd\"")
         app.dispatchWakeCommand(targetCore, cmd)
     }
 
+    private fun colorForCore(core: CoreAgentId): Int = when (core) {
+        CoreAgentId.ROSE -> AndroidColor.parseColor("#F43F5E")
+        CoreAgentId.FRIDAY -> AndroidColor.parseColor("#38BDF8")
+        CoreAgentId.JARVIS -> AndroidColor.parseColor("#F59E0B")
+        CoreAgentId.ULTRON -> AndroidColor.parseColor("#EF4444")
+    }
+
     @SuppressLint("SetTextI18n")
-    private fun showOverlayPill(agentTitle: String, message: String, autoHideMs: Long) {
+    private fun showOverlayPill(core: CoreAgentId, message: String, autoHideMs: Long) {
         if (!Settings.canDrawOverlays(this)) return
+        val accent = colorForCore(core)
         mainHandler.post {
             runCatching {
                 val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as WindowManager).also { windowManager = it }
                 if (overlayView == null) {
+                    val bg = GradientDrawable().apply {
+                        setColor(AndroidColor.argb(238, 6, 11, 22))
+                        cornerRadius = 42f
+                        setStroke(3, accent)
+                    }
+                    overlayBackground = bg
                     val container = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         setPadding(36, 24, 36, 24)
-                        background = GradientDrawable().apply {
-                            setColor(AndroidColor.argb(238, 6, 11, 22))
-                            cornerRadius = 42f
-                            setStroke(3, AndroidColor.parseColor("#38BDF8"))
-                        }
+                        background = bg
                         setOnClickListener {
                             startActivity(
                                 Intent(this@RoseVoiceService, MainActivity::class.java)
@@ -559,7 +579,7 @@ class RoseVoiceService : Service() {
                         }
                     }
                     val title = TextView(this).apply {
-                        setTextColor(AndroidColor.parseColor("#38BDF8"))
+                        setTextColor(accent)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                         letterSpacing = 0.14f
                         paint.isFakeBoldText = true
@@ -578,12 +598,7 @@ class RoseVoiceService : Service() {
                     val lp = WindowManager.LayoutParams(
                         WindowManager.LayoutParams.MATCH_PARENT,
                         WindowManager.LayoutParams.WRAP_CONTENT,
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                        } else {
-                            @Suppress("DEPRECATION")
-                            WindowManager.LayoutParams.TYPE_PHONE
-                        },
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT
                     ).apply {
@@ -592,7 +607,9 @@ class RoseVoiceService : Service() {
                     }
                     wm.addView(container, lp)
                 }
-                overlayTitleView?.text = "● $agentTitle · LIVE (tap to open)"
+                overlayBackground?.setStroke(3, accent)
+                overlayTitleView?.setTextColor(accent)
+                overlayTitleView?.text = "● ${core.name} · LIVE (tap to open)"
                 overlayBodyView?.text = message
                 hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
                 hideOverlayRunnable = Runnable { removeOverlayPill() }.also {
@@ -609,6 +626,7 @@ class RoseVoiceService : Service() {
             runCatching { windowManager?.removeView(v) }
         }
         overlayView = null
+        overlayBackground = null
         overlayTitleView = null
         overlayBodyView = null
     }
@@ -675,6 +693,8 @@ class RoseVoiceService : Service() {
     }
 
     private fun shutdownService() {
+        if (activeInstance?.get() === this) activeInstance = null
+        manualListenHold = false
         _serviceRunning.value = false
         _paused.value = false
         _statusText.value = "Hands-free off"
@@ -688,6 +708,8 @@ class RoseVoiceService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance?.get() === this) activeInstance = null
+        manualListenHold = false
         _serviceRunning.value = false
         _paused.value = false
         stopWakeRecognizer()
@@ -707,6 +729,23 @@ class RoseVoiceService : Service() {
         private const val REPLY_CHANNEL_ID = "rose_voice_replies"
         private const val NOTIFICATION_ID = 4201
         private const val REPLY_NOTIFICATION_ID = 4202
+
+        @Volatile
+        private var activeInstance: WeakReference<RoseVoiceService>? = null
+
+        @Volatile
+        private var manualListenHold: Boolean = false
+
+        fun pauseForManualListen() {
+            manualListenHold = true
+            activeInstance?.get()?.stopWakeRecognizer()
+        }
+
+        fun resumeAfterManualListen() {
+            if (!manualListenHold) return
+            manualListenHold = false
+            activeInstance?.get()?.scheduleRestart(400L)
+        }
 
         private val _serviceRunning = MutableStateFlow(false)
         val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()

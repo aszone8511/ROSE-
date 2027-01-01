@@ -37,6 +37,9 @@ data class ScreenSnapshot(
 
 class RoseAccessibilityService : AccessibilityService() {
 
+    private var lastSnapshotAtMs = 0L
+    private val lastLearnedByPkg = mutableMapOf<String, Long>()
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -48,14 +51,26 @@ class RoseAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg.isBlank() || pkg == packageName) return
 
-        val snap = captureSnapshot()
-        if (snap != null) {
-            _lastSnapshot.value = snap
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                val labels = snap.elements.map { it.label }.filter { it.isNotBlank() }.distinct().take(20)
-                if (labels.isNotEmpty()) {
-                    onAppStructureLearned?.invoke(pkg, labels)
-                }
+        val now = System.currentTimeMillis()
+        val isWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (!isWindowChange && now - lastSnapshotAtMs < SNAPSHOT_COOLDOWN_MS) {
+            return
+        }
+        val shouldLearn = isWindowChange && (now - (lastLearnedByPkg[pkg] ?: 0L) >= LEARN_COOLDOWN_MS)
+        if (!shouldLearn && now - lastSnapshotAtMs < SNAPSHOT_COOLDOWN_MS) {
+            return
+        }
+
+        val snap = captureSnapshot() ?: return
+        lastSnapshotAtMs = now
+        _lastSnapshot.value = snap
+
+        if (shouldLearn) {
+            val labels = snap.elements.map { it.label }.filter { it.isNotBlank() }.distinct().take(20)
+            if (labels.isNotEmpty()) {
+                if (lastLearnedByPkg.size > 100) lastLearnedByPkg.clear()
+                lastLearnedByPkg[pkg] = now
+                onAppStructureLearned?.invoke(pkg, labels)
             }
         }
     }
@@ -70,78 +85,89 @@ class RoseAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun captureSnapshot(): ScreenSnapshot? {
+    fun captureSnapshot(): ScreenSnapshot? = runCatching {
         val root = rootInActiveWindow ?: return null
         val pkg = root.packageName?.toString().orEmpty()
         val elements = mutableListOf<ScreenElement>()
         traverse(root, elements, maxNodes = 80)
-        return ScreenSnapshot(packageName = pkg, elements = elements)
-    }
+        ScreenSnapshot(packageName = pkg, elements = elements)
+    }.getOrNull()
 
-    fun clickByText(query: String): Boolean {
+    fun clickByText(query: String): Boolean = runCatching {
         val root = rootInActiveWindow ?: return false
-        val matches = root.findAccessibilityNodeInfosByText(query)
+        val matches = root.findAccessibilityNodeInfosByText(query) ?: return false
         for (node in matches) {
             var cursor: AccessibilityNodeInfo? = node
-            while (cursor != null) {
+            var depth = 0
+            while (cursor != null && depth < 10) {
                 if (cursor.isClickable && cursor.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     return true
                 }
                 cursor = cursor.parent
+                depth++
             }
         }
-        return false
-    }
+        false
+    }.getOrDefault(false)
 
-    fun typeIntoFocused(text: String): Boolean {
+    fun typeIntoFocused(text: String): Boolean = runCatching {
         val root = rootInActiveWindow ?: return false
         val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
+        target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }.getOrDefault(false)
 
-    fun scrollForward(): Boolean {
+    fun scrollForward(): Boolean = runCatching {
         val root = rootInActiveWindow ?: return false
-        return scrollRecursive(root)
-    }
+        scrollRecursive(root, depth = 0)
+    }.getOrDefault(false)
 
-    private fun scrollRecursive(node: AccessibilityNodeInfo): Boolean {
-        if (node.isScrollable && node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+    private fun scrollRecursive(node: AccessibilityNodeInfo, depth: Int): Boolean {
+        if (depth > 18) return false
+        if (node.isScrollable && runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }.getOrDefault(false)) {
             return true
         }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            if (scrollRecursive(child)) return true
+        val count = runCatching { node.childCount }.getOrDefault(0).coerceAtMost(40)
+        for (i in 0 until count) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            if (scrollRecursive(child, depth + 1)) return true
         }
         return false
     }
 
-    private fun traverse(node: AccessibilityNodeInfo, out: MutableList<ScreenElement>, maxNodes: Int) {
-        if (out.size >= maxNodes) return
-        val text = node.text?.toString().orEmpty().trim()
-        val desc = node.contentDescription?.toString().orEmpty().trim()
-        val viewId = node.viewIdResourceName.orEmpty()
-        if (text.isNotBlank() || desc.isNotBlank() || node.isClickable || node.isEditable) {
+    private fun traverse(node: AccessibilityNodeInfo, out: MutableList<ScreenElement>, maxNodes: Int, depth: Int = 0) {
+        if (out.size >= maxNodes || depth > 22) return
+        val text = runCatching { node.text?.toString() }.getOrNull().orEmpty().trim()
+        val desc = runCatching { node.contentDescription?.toString() }.getOrNull().orEmpty().trim()
+        val viewId = runCatching { node.viewIdResourceName }.getOrNull().orEmpty()
+        val clickable = runCatching { node.isClickable }.getOrDefault(false)
+        val editable = runCatching { node.isEditable }.getOrDefault(false)
+        if (text.isNotBlank() || desc.isNotBlank() || clickable || editable) {
             out.add(
                 ScreenElement(
                     text = text,
                     contentDesc = desc,
                     viewId = viewId,
-                    className = node.className?.toString().orEmpty(),
-                    clickable = node.isClickable,
-                    editable = node.isEditable
+                    className = runCatching { node.className?.toString() }.getOrNull().orEmpty(),
+                    clickable = clickable,
+                    editable = editable
                 )
             )
         }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            traverse(child, out, maxNodes)
+        val count = runCatching { node.childCount }.getOrDefault(0).coerceAtMost(40)
+        for (i in 0 until count) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, out, maxNodes, depth + 1)
+            if (out.size >= maxNodes) return
         }
     }
 
     companion object {
+        private const val SNAPSHOT_COOLDOWN_MS = 400L
+        private const val LEARN_COOLDOWN_MS = 1_500L
+
         @Volatile
         var instance: RoseAccessibilityService? = null
             private set

@@ -1,4 +1,4 @@
-# ROSE OS — Beginner Setup Guide (`v4.0.0-apex1`)
+# ROSE OS — Beginner Setup Guide (`v5.0.0-forge1`)
 
 Welcome, Raza! This guide takes 2 minutes directly on your Android phone (zero laptop, \$0 budget).
 
@@ -53,7 +53,8 @@ After ROSE finishes speaking, you have a **15-second follow-up window** to keep 
 2. Watch the **Live Progress Card** stream each step as it runs — you can type/speak updates *while it works* to steer it!
 3. When done, tap **`👁 Live Preview`** right inside the reply bubble (or say **`"Show preview"`** anytime).
 4. Inside Live Preview you can toggle **Mobile / Desktop**, view **Code**, **Copy**, or tap **`↓ Downloads`** to save straight to `Downloads/ROSE/`!
-5. Revisit all past files anytime in **Studio → Memory → Workspace Files**.
+5. Revisit, export, or delete past files anytime by tapping the **folder icon (`Files`)** right in **Talk** (or via **Studio → Memory → Workspace Files**).
+6. When you run sensitive **Termux** commands (`termux: ls`), **ULTRON** now shows an **`🔐 Authenticate & Run`** button that verifies your fingerprint or phone PIN, runs the command, and posts Termux's real output right inside Talk.
 
 ---
 

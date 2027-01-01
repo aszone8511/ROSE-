@@ -2,9 +2,10 @@ package com.rose.os
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -54,8 +55,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import com.rose.os.core.agents.AgentRuntimeState
 import com.rose.os.core.agents.CoreAgentId
+import com.rose.os.core.ai.ChatMessage
 import com.rose.os.core.orchestrator.TaskRunState
 import com.rose.os.core.orchestrator.TaskRunStep
 import com.rose.os.core.orchestrator.TaskStepStatus
@@ -63,7 +66,9 @@ import com.rose.os.core.security.AccessLevel
 import com.rose.os.core.security.UserProfile
 import com.rose.os.platform.launcher.InstalledApp
 import com.rose.os.platform.lock.LockScreenActivity
+import com.rose.os.platform.termux.TermuxResultReceiver
 import com.rose.os.platform.voice.RoseVoiceService
+import com.rose.os.platform.workspace.WorkspaceFileInfo
 import com.rose.os.ui.components.HtmlPreviewOverlay
 import com.rose.os.ui.components.SciFiBackdrop
 import com.rose.os.ui.screens.CoreAgentWorkspaceScreen
@@ -95,7 +100,7 @@ private enum class WorldSubTab(val label: String) {
     MARKET("Marketplace")
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -114,10 +119,47 @@ class MainActivity : ComponentActivity() {
                                 ContextCompat.startForegroundService(this, Intent(this, RoseVoiceService::class.java))
                             }
                         }
+                    },
+                    onRequestBiometric = { reason, onDone ->
+                        authenticateSensitiveAction(reason, onDone)
                     }
                 )
             }
         }
+    }
+
+    private fun authenticateSensitiveAction(reason: String, onDone: (Boolean, String) -> Unit) {
+        val manager = BiometricManager.from(this)
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (manager.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+            onDone(false, "Set up a screen lock (PIN, pattern, or fingerprint) in Android Settings to approve sensitive actions.")
+            return
+        }
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onDone(true, "Owner verified.")
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    onDone(false, errString.toString())
+                }
+
+                override fun onAuthenticationFailed() {
+                    // Wait for retry or cancel
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("ULTRON Security Gate")
+            .setSubtitle("Approve: ${reason.take(48)}")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
     }
 }
 
@@ -125,7 +167,8 @@ class MainActivity : ComponentActivity() {
 private fun RoseOsShell(
     app: RoseApplication,
     onOpenLockOverlay: () -> Unit,
-    onToggleVoiceService: () -> Unit
+    onToggleVoiceService: () -> Unit,
+    onRequestBiometric: (String, (Boolean, String) -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val statuses by app.registry.statusesFlow.collectAsState()
@@ -137,6 +180,8 @@ private fun RoseOsShell(
     val wakeRunning by RoseVoiceService.serviceRunning.collectAsState()
     val wakeStatus by RoseVoiceService.statusText.collectAsState()
     val pendingPreviewPath by app.pendingPreviewPath.collectAsState()
+    val workspaceRev by app.workspaceRevision.collectAsState()
+    val termuxResult by TermuxResultReceiver.lastResult.collectAsState()
 
     var currentNav by remember { mutableStateOf(RoseNav.HOME) }
     var worldTab by remember { mutableStateOf(WorldSubTab.OFFICE) }
@@ -144,8 +189,10 @@ private fun RoseOsShell(
     var speakReplies by remember { mutableStateOf(app.vault.getString("speak_replies", "false") == "true") }
 
     var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var workspaceFiles by remember { mutableStateOf<List<WorkspaceFileInfo>>(emptyList()) }
     var batteryPercent by remember { mutableIntStateOf(-1) }
     var freeStorageGb by remember { mutableDoubleStateOf(0.0) }
+    var lastSeenTermuxMs by remember { mutableLongStateOf(0L) }
 
     var activeUser by remember {
         mutableStateOf(
@@ -163,6 +210,10 @@ private fun RoseOsShell(
 
     var nextId by remember { mutableLongStateOf(2L) }
     val chatEntries = remember { mutableStateListOf<UiChatEntry>() }
+
+    LaunchedEffect(workspaceRev) {
+        workspaceFiles = withContext(Dispatchers.IO) { app.workspaceStore.listFiles() }
+    }
 
     fun openPreviewForPath(path: String) {
         scope.launch {
@@ -213,7 +264,12 @@ private fun RoseOsShell(
         }
     }
 
-    fun handlePrompt(raw: String, fromVoice: Boolean = false, forcedCore: CoreAgentId? = null) {
+    fun handlePrompt(
+        raw: String,
+        fromVoice: Boolean = false,
+        forcedCore: CoreAgentId? = null,
+        strongAuthConfirmed: Boolean = false
+    ) {
         val text = raw.trim()
         if (text.isBlank()) return
         val lower = text.lowercase()
@@ -296,6 +352,7 @@ private fun RoseOsShell(
                 val result = app.orchestrator().handleMessage(
                     prompt = text,
                     speaker = activeUser,
+                    strongAuthConfirmed = strongAuthConfirmed,
                     preferredCore = forcedCore,
                     drainSteering = {
                         synchronized(steeringInbox) {
@@ -320,7 +377,11 @@ private fun RoseOsShell(
                     app.notifyWorkspaceChanged()
                 }
                 val title = "${result.routedTo.name} · ${result.department.shortName.uppercase()}"
-                val badge = if (result.ultronAudit.approved) "ULTRON OK" else "CHECK"
+                val badge = when {
+                    result.needsConfirmation -> "AUTH"
+                    result.ultronAudit.approved -> "ULTRON OK"
+                    else -> "CHECK"
+                }
                 chatEntries.add(
                     UiChatEntry(
                         id = nextId++,
@@ -332,11 +393,21 @@ private fun RoseOsShell(
                         planSteps = result.planSteps,
                         animateTyping = true,
                         savedFiles = result.savedFiles,
-                        previewHtmlPath = result.previewHtmlPath
+                        previewHtmlPath = result.previewHtmlPath,
+                        pendingConfirmPrompt = result.pendingPrompt
                     )
                 )
                 withContext(Dispatchers.IO) {
-                    app.db.saveChatMessage(false, result.routedTo.name, title, result.replyText, badge, result.planSteps)
+                    app.db.saveChatMessage(
+                        fromUser = false,
+                        agentName = result.routedTo.name,
+                        title = title,
+                        body = result.replyText,
+                        badge = badge,
+                        planSteps = result.planSteps,
+                        savedFiles = result.savedFiles,
+                        previewHtmlPath = result.previewHtmlPath
+                    )
                 }
                 if (fromVoice) {
                     app.onWakeReplyListener?.invoke(result.routedTo, result.replyText)
@@ -350,6 +421,34 @@ private fun RoseOsShell(
                 activeTask = null
                 activeJob = null
             }
+        }
+    }
+
+    // Observe asynchronous Termux command results and display them in Talk + SQLite
+    LaunchedEffect(termuxResult?.receivedAtMs) {
+        val res = termuxResult ?: return@LaunchedEffect
+        if (res.receivedAtMs <= lastSeenTermuxMs) return@LaunchedEffect
+        lastSeenTermuxMs = res.receivedAtMs
+        val body = buildString {
+            appendLine("Exit code: ${res.exitCode}")
+            if (res.stdout.isNotBlank()) appendLine("stdout:\n${res.stdout.trim().take(2000)}")
+            if (res.stderr.isNotBlank()) appendLine("stderr:\n${res.stderr.trim().take(1200)}")
+            if (res.stdout.isBlank() && res.stderr.isBlank()) appendLine("(no output returned)")
+        }.trim()
+        val badge = if (res.exitCode == 0) "EXIT 0" else "EXIT ${res.exitCode}"
+        val agent = if (res.exitCode == 0) CoreAgentId.FRIDAY else CoreAgentId.ULTRON
+        chatEntries.add(
+            UiChatEntry(
+                id = nextId++,
+                fromUser = false,
+                agentId = agent,
+                title = "TERMUX RESULT",
+                text = body,
+                badge = badge
+            )
+        )
+        withContext(Dispatchers.IO) {
+            app.db.saveChatMessage(false, agent.name, "TERMUX RESULT", body, badge, emptyList())
         }
     }
 
@@ -387,10 +486,17 @@ private fun RoseOsShell(
                         text = m.body,
                         badge = m.badge,
                         planSteps = m.planSteps,
-                        animateTyping = false
+                        animateTyping = false,
+                        savedFiles = m.savedFiles,
+                        previewHtmlPath = m.previewHtmlPath
                     )
                 )
             }
+            app.orchestrator().seedConversationHistory(
+                savedChat.takeLast(16).map { m ->
+                    ChatMessage(role = if (m.fromUser) "user" else "assistant", content = m.body)
+                }
+            )
             nextId = savedChat.maxOf { it.id } + 1L
         } else {
             chatEntries.add(
@@ -398,8 +504,8 @@ private fun RoseOsShell(
                     id = 1L,
                     fromUser = false,
                     agentId = CoreAgentId.ROSE,
-                    title = "ROSE OS · APEX v4.0",
-                    text = "Welcome back, ${activeUser.displayName}. Hands-free wake ('Hey Jarvis', 'Friday', 'Ultron', 'Rose'), live step-by-step progress, mid-task steering, mini particles, and real HTML file creation + live preview are all ready.",
+                    title = "ROSE OS · FORGE v5.0",
+                    text = "Welcome back, ${activeUser.displayName}. FORGE v5.0 is live: grounded memory & app context, biometric approval for Termux/self-edits, live Termux output, persistent file cards & Marketplace snapshots, smooth mic handoff, and sandboxed JS error preview.",
                     badge = "ONLINE",
                     animateTyping = true
                 )
@@ -496,20 +602,59 @@ private fun RoseOsShell(
                         onStopActiveTask = { stopActiveTask(announce = true) },
                         onPreviewFile = { openPreviewForPath(it) },
                         onExportFile = { path ->
-                            val res = app.workspaceStore.exportToDownloads(path)
-                            chatEntries.add(
-                                UiChatEntry(
-                                    id = nextId++,
-                                    fromUser = false,
-                                    agentId = CoreAgentId.FRIDAY,
-                                    title = "FILE EXPORT",
-                                    text = res.fold(
-                                        onSuccess = { "Saved to $it — open it in your Files app or Chrome!" },
-                                        onFailure = { "Export failed: ${it.message}" }
-                                    ),
-                                    badge = if (res.isSuccess) "OK" else "CHECK"
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) { app.workspaceStore.exportToDownloads(path) }
+                                chatEntries.add(
+                                    UiChatEntry(
+                                        id = nextId++,
+                                        fromUser = false,
+                                        agentId = CoreAgentId.FRIDAY,
+                                        title = "FILE EXPORT",
+                                        text = res.fold(
+                                            onSuccess = { "Saved to $it — open it in your Files app or Chrome!" },
+                                            onFailure = { "Export failed: ${it.message}" }
+                                        ),
+                                        badge = if (res.isSuccess) "OK" else "CHECK"
+                                    )
                                 )
-                            )
+                            }
+                        },
+                        onDeleteFile = { path ->
+                            scope.launch(Dispatchers.IO) {
+                                if (app.workspaceStore.deleteFile(path)) {
+                                    app.notifyWorkspaceChanged()
+                                }
+                            }
+                        },
+                        workspaceFiles = workspaceFiles,
+                        onConfirmSensitivePrompt = { confirmPrompt ->
+                            onRequestBiometric(confirmPrompt) { ok, msg ->
+                                scope.launch(Dispatchers.IO) {
+                                    app.db.logSecurityEvent(
+                                        if (ok) "SENSITIVE_AUTH_OK" else "SENSITIVE_AUTH_FAIL",
+                                        "${confirmPrompt.take(80)} ($msg)"
+                                    )
+                                }
+                                if (ok) {
+                                    for (i in chatEntries.indices) {
+                                        if (chatEntries[i].pendingConfirmPrompt == confirmPrompt) {
+                                            chatEntries[i] = chatEntries[i].copy(pendingConfirmPrompt = null)
+                                        }
+                                    }
+                                    handlePrompt(confirmPrompt, strongAuthConfirmed = true)
+                                } else {
+                                    chatEntries.add(
+                                        UiChatEntry(
+                                            id = nextId++,
+                                            fromUser = false,
+                                            agentId = CoreAgentId.ULTRON,
+                                            title = "AUTH CANCELLED",
+                                            text = msg,
+                                            badge = "BLOCKED"
+                                        )
+                                    )
+                                }
+                            }
                         },
                         onVoiceInput = { app.voiceEngine.startSingleListen { heard -> handlePrompt(heard, fromVoice = true) } }
                     )
@@ -558,7 +703,8 @@ private fun RoseOsShell(
                                     marketplace = app.marketplace,
                                     githubClient = app.githubClient,
                                     mcpClient = app.mcpClient,
-                                    onPersist = { scope.launch(Dispatchers.IO) { app.persistMarketplace() } }
+                                    onPersist = { scope.launch(Dispatchers.IO) { app.persistMarketplace() } },
+                                    onPersistSnapshots = { scope.launch(Dispatchers.IO) { app.persistMarketplaceSnapshots() } }
                                 )
                             }
                         }

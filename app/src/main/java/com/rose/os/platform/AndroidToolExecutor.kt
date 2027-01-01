@@ -243,9 +243,18 @@ class AndroidToolExecutor(
 
             "github_search" -> {
                 val query = arguments["query"].orEmpty().ifBlank { "android ai agent" }
-                val repos = githubClient.searchRepositories(query)
+                val searchRes = githubClient.searchRepositoriesDetailed(query)
+                val repos = searchRes.getOrElse { err ->
+                    return ExecutionOutcome(
+                        toolName,
+                        false,
+                        emptyList(),
+                        err.message ?: "GitHub search failed.",
+                        "GITHUB_API_ERROR"
+                    )
+                }
                 if (repos.isEmpty()) {
-                    return ExecutionOutcome(toolName, false, emptyList(), "No GitHub repos matched '$query' (or network error).", "EMPTY_RESULTS")
+                    return ExecutionOutcome(toolName, false, emptyList(), "No GitHub repos matched '$query'.", "EMPTY_RESULTS")
                 }
                 val top = repos.take(4)
                 top.forEach { repo ->

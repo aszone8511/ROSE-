@@ -42,6 +42,12 @@ data class UltronAuditResult(
     val summary: String
 )
 
+interface ContextMemoryProvider {
+    fun topMemories(limit: Int = 5): List<String> = emptyList()
+    fun learnedAppSummaries(limit: Int = 5): List<String> = emptyList()
+    fun activeSkillSummaries(limit: Int = 4): List<String> = emptyList()
+}
+
 data class OrchestrationResult(
     val routedTo: CoreAgentId,
     val department: DepartmentSpec,
@@ -52,6 +58,7 @@ data class OrchestrationResult(
     val ultronAudit: UltronAuditResult,
     val usedProvider: String? = null,
     val needsConfirmation: Boolean = false,
+    val pendingPrompt: String? = null,
     val savedFiles: List<String> = emptyList(),
     val previewHtmlPath: String? = null
 )
@@ -95,8 +102,28 @@ class RoseOrchestrator(
     private val ultronVerifier: UltronVerifier = UltronVerifier(),
     private val selfImprovement: SelfImprovementEngine = SelfImprovementEngine(),
     private val conversationHistory: MutableList<ChatMessage> = mutableListOf(),
+    private val contextMemoryProvider: ContextMemoryProvider = object : ContextMemoryProvider {},
     private val enableAgenticLoop: Boolean = true
 ) {
+    fun seedConversationHistory(messages: List<ChatMessage>) {
+        synchronized(conversationHistory) {
+            conversationHistory.clear()
+            conversationHistory.addAll(messages.takeLast(16))
+        }
+    }
+
+    private fun appendHistory(userText: String, assistantText: String) {
+        synchronized(conversationHistory) {
+            conversationHistory.add(ChatMessage("user", userText))
+            conversationHistory.add(ChatMessage("assistant", assistantText))
+            while (conversationHistory.size > 24) {
+                conversationHistory.removeAt(0)
+            }
+        }
+    }
+
+    private fun snapshotHistory(limit: Int = 8): List<ChatMessage> =
+        synchronized(conversationHistory) { conversationHistory.takeLast(limit) }
     fun classifyIntent(rawPrompt: String): RoutingDecision {
         val lower = rawPrompt.trim().lowercase()
         val dept = registry.suggestDepartmentForPrompt(rawPrompt)
@@ -421,7 +448,8 @@ class RoseOrchestrator(
                 planSteps = listOf("Queue sensitive action", "Request owner biometric confirmation"),
                 executionOutcome = null,
                 ultronAudit = pendingAudit,
-                needsConfirmation = true
+                needsConfirmation = true,
+                pendingPrompt = prompt
             )
         }
 
@@ -517,11 +545,26 @@ class RoseOrchestrator(
             }
         } else {
             val hints = selfImprovement.buildPromptHints()
+            val memories = contextMemoryProvider.topMemories(5).filter { it.isNotBlank() }
+            val learnedApps = contextMemoryProvider.learnedAppSummaries(5).filter { it.isNotBlank() }
+            val activeSkills = contextMemoryProvider.activeSkillSummaries(4).filter { it.isNotBlank() }
             val sysPrompt = buildString {
                 append("You are ${decision.handler.name}, part of ROSE OS—a personal AI operating system on Android. ")
                 append("Department focus: ${decision.department.name} (${decision.department.description}). ")
                 append(permissionPolicy.stylePromptFor(speaker))
                 append(" Be honest: never claim you executed a phone action or created a file unless verified tool output confirms it.")
+                if (memories.isNotEmpty()) {
+                    append("\nSaved user memories & preferences:\n")
+                    memories.forEach { append("- ").append(it).append('\n') }
+                }
+                if (learnedApps.isNotEmpty()) {
+                    append("\nKnown installed app structures:\n")
+                    learnedApps.forEach { append("- ").append(it).append('\n') }
+                }
+                if (activeSkills.isNotEmpty()) {
+                    append("\nActive ROSE skills:\n")
+                    activeSkills.forEach { append("- ").append(it).append('\n') }
+                }
                 if (hints.isNotBlank()) {
                     append("\n").append(hints)
                 }
@@ -540,7 +583,7 @@ class RoseOrchestrator(
                     core = decision.handler,
                     department = decision.department,
                     systemPrompt = sysPrompt,
-                    history = conversationHistory,
+                    history = snapshotHistory(8),
                     drainSteering = drainSteering,
                     onProgress = onProgress
                 )
@@ -563,8 +606,7 @@ class RoseOrchestrator(
                 }
 
                 reply = if (loopResult.success) {
-                    conversationHistory.add(ChatMessage("user", prompt))
-                    conversationHistory.add(ChatMessage("assistant", loopResult.replyText))
+                    appendHistory(prompt, loopResult.replyText)
                     loopResult.replyText
                 } else {
                     selfImprovement.recordFailure(
@@ -575,7 +617,7 @@ class RoseOrchestrator(
                     loopResult.replyText
                 }
             } else {
-                val messages = (conversationHistory.takeLast(8) + ChatMessage("user", prompt))
+                val messages = (snapshotHistory(8) + ChatMessage("user", prompt))
                 onProgress(
                     TaskRunStep(
                         id = "llm-reply",
@@ -587,8 +629,7 @@ class RoseOrchestrator(
                 val aiResult = aiRouter.complete(messages, systemPrompt = sysPrompt)
                 usedProvider = aiResult.providerId
                 reply = if (aiResult.success) {
-                    conversationHistory.add(ChatMessage("user", prompt))
-                    conversationHistory.add(ChatMessage("assistant", aiResult.text))
+                    appendHistory(prompt, aiResult.text)
                     planSteps.add("AI reasoning complete via ${aiResult.providerId}")
                     onProgress(
                         TaskRunStep(

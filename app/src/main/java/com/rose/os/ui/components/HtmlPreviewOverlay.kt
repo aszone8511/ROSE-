@@ -3,6 +3,8 @@ package com.rose.os.ui.components
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -26,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +63,18 @@ fun HtmlPreviewOverlay(
     var showCode by remember { mutableStateOf(false) }
     var desktopMode by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
+    var jsError by remember(filePath, htmlContent, reloadNonce) { mutableStateOf<String?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(showCode) {
+        onDispose {
+            runCatching {
+                webViewRef?.stopLoading()
+                webViewRef?.destroy()
+            }
+            webViewRef = null
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -88,13 +103,32 @@ fun HtmlPreviewOverlay(
                         PreviewBtn(if (showCode) "Preview" else "Code", RoseColors.RosePrimary) { showCode = !showCode }
                         if (!showCode) {
                             PreviewBtn(if (desktopMode) "Mobile" else "Desktop", RoseColors.JarvisGold) { desktopMode = !desktopMode }
-                            PreviewBtn("Reload", RoseColors.FridayCyan) { reloadNonce++ }
+                            PreviewBtn("Reload", RoseColors.FridayCyan) {
+                                jsError = null
+                                reloadNonce++
+                            }
                         }
                         PreviewBtn("Copy", RoseColors.FridayCyan) { onCopyCode(htmlContent) }
                         PreviewBtn("↓ Downloads", RoseColors.Success) { onExportDownloads(filePath) }
                     }
                     if (!statusNote.isNullOrBlank()) {
                         Text(statusNote, color = RoseColors.Success, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    jsError?.let { err ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(RoseColors.UltronCrimson.copy(alpha = 0.22f))
+                                .border(0.8.dp, RoseColors.UltronCrimson.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .clickable { jsError = null }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("JS: $err", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("✕", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
+                        }
                     }
                 }
             }
@@ -141,6 +175,14 @@ fun HtmlPreviewOverlay(
                                 settings.allowContentAccess = false
                                 settings.useWideViewPort = desktopMode
                                 settings.loadWithOverviewMode = desktopMode
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                        if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                            jsError = "${consoleMessage.message()} (line ${consoleMessage.lineNumber()})"
+                                        }
+                                        return true
+                                    }
+                                }
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                         val url = request?.url ?: return false
@@ -154,6 +196,7 @@ fun HtmlPreviewOverlay(
                                         return false
                                     }
                                 }
+                                webViewRef = this
                             }
                         },
                         update = { webView ->

@@ -124,7 +124,7 @@ class RoseEcosystemRegistry(
             shortName = "Product & R&D",
             primaryCore = CoreAgentId.JARVIS,
             accentHex = 0xFFA78BFA,
-            description = "Designing new ROSE capabilities, experimenting with free local models, evaluating architectures, and prototyping upgrades.",
+            description = "Designing new ROSE capabilities, experimenting with free cloud models, evaluating architectures, and prototyping upgrades.",
             expectedHeadcount = 8,
             keywords = setOf("upgrade", "feature", "experiment", "prototype", "idea", "roadmap", "improve", "model", "r&d", "innovation", "benchmark")
         ),

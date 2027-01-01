@@ -48,8 +48,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.0-apex1
-          name: "ROSE OS v4.0.0-apex1 — APEX Edition (Direct APK)"
-          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed! New in APEX v4.0: Cross-app always-listening wake phrases (ROSE, Hey JARVIS, FRIDAY, ULTRON) with floating overlay pill & 15s follow-up window; swirling 96-particle mini-particle HUD; real-time streaming task progress card with STOP & live mid-task steering; real HTML/CSS/JS workspace file creation, auto-extraction & sandboxed in-app Live Preview (Mobile/Desktop + Code + Downloads export); bounded ReAct tool loop; Camera Vision AI Scene Analyzer; Proactive Brief Whisper Pill; Office Dept Dispatch; Galaxy focus filters."
+          tag_name: v5.0.0-forge1
+          name: "ROSE OS v5.0.0-forge1 — FORGE Edition (Direct APK)"
+          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed! New in FORGE v5.0: Real BiometricPrompt/PIN owner approval gate for Termux & self-editing; live TermuxResultReceiver stdout/stderr/exit-code streaming into Talk + SQLite; grounded AI prompts with saved memories, learned apps & active SKILL.md skills + persistent conversation history across restarts; DB v3 migration persisting chat file/preview cards & Marketplace rollback snapshots; reactive StateFlow Marketplace with honest GitHub rate-limit errors; throttled crash-safe AccessibilityService + IO-thread app learning; smooth manual-vs-wake mic handoff & core-colored floating wake pill; in-Talk Workspace Files picker; WebView DisposableEffect cleanup & JS error console banner; backup_rules.xml & Lint cleanup."
           files: ROSE-OS-latest.apk
           make_latest: true

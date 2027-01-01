@@ -8,11 +8,14 @@ import com.rose.os.core.ai.LessonEntry
 import com.rose.os.core.extensions.ExtensionEntry
 import com.rose.os.core.extensions.ExtensionKind
 import com.rose.os.core.extensions.ExtensionStatus
+import com.rose.os.core.extensions.MarketplaceSnapshot
 import com.rose.os.core.extensions.RiskLevel
 import com.rose.os.core.extensions.SecurityAuditReport
 import com.rose.os.core.security.AccessLevel
 import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.UserProfile
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class MemoryRecord(
     val id: Long,
@@ -44,7 +47,9 @@ data class SavedChatMessage(
     val body: String,
     val badge: String?,
     val planSteps: List<String>,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val savedFiles: List<String> = emptyList(),
+    val previewHtmlPath: String? = null
 )
 
 class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
@@ -105,11 +110,15 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
             """.trimIndent()
         )
         createV2Tables(db)
+        createV3TablesAndColumns(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createV2Tables(db)
+        }
+        if (oldVersion < 3) {
+            createV3TablesAndColumns(db)
         }
     }
 
@@ -145,7 +154,32 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
                 body TEXT NOT NULL,
                 badge TEXT,
                 plan_steps TEXT NOT NULL,
-                timestamp INTEGER NOT NULL
+                timestamp INTEGER NOT NULL,
+                saved_files TEXT NOT NULL DEFAULT '',
+                preview_path TEXT
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createV3TablesAndColumns(db: SQLiteDatabase) {
+        val cols = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(chat_messages)", null).use { c ->
+            while (c.moveToNext()) cols.add(c.getString(1))
+        }
+        if ("saved_files" !in cols) {
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN saved_files TEXT NOT NULL DEFAULT ''")
+        }
+        if ("preview_path" !in cols) {
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN preview_path TEXT")
+        }
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS marketplace_snapshots (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
             )
             """.trimIndent()
         )
@@ -370,13 +404,104 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         return out
     }
 
+    fun saveMarketplaceSnapshots(snapshots: List<MarketplaceSnapshot>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("marketplace_snapshots", null, null)
+            snapshots.sortedByDescending { it.timestampMs }.take(12).forEach { snap ->
+                val arr = JSONArray()
+                snap.entries.values.forEach { e ->
+                    val obj = JSONObject()
+                        .put("id", e.id)
+                        .put("name", e.name)
+                        .put("kind", e.kind.name)
+                        .put("sourceUrl", e.sourceUrl)
+                        .put("departments", e.departmentIds.joinToString(","))
+                        .put("version", e.version)
+                        .put("status", e.status.name)
+                        .put("license", e.license)
+                        .put("isFree", e.isFreeOpenSource)
+                        .put("description", e.description)
+                        .put("riskLevel", e.securityReport?.riskLevel?.name ?: "MEDIUM")
+                        .put("hasPaidHint", e.securityReport?.hasPaidDependencyHint == true)
+                        .put("findings", e.securityReport?.findings?.joinToString("\n").orEmpty())
+                        .put("lastMessage", e.lastMessage)
+                        .put("stars", e.stars)
+                    arr.put(obj)
+                }
+                val cv = ContentValues().apply {
+                    put("id", snap.id)
+                    put("label", snap.label)
+                    put("timestamp", snap.timestampMs)
+                    put("payload_json", arr.toString())
+                }
+                db.insertWithOnConflict("marketplace_snapshots", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun listMarketplaceSnapshots(): List<MarketplaceSnapshot> {
+        val out = mutableListOf<MarketplaceSnapshot>()
+        readableDatabase.rawQuery(
+            "SELECT id, label, timestamp, payload_json FROM marketplace_snapshots ORDER BY timestamp DESC LIMIT 12",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val label = c.getString(1)
+                val ts = c.getLong(2)
+                val json = c.getString(3)
+                val map = linkedMapOf<String, ExtensionEntry>()
+                runCatching {
+                    val arr = JSONArray(json)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val entryId = obj.optString("id")
+                        val name = obj.optString("name")
+                        if (entryId.isBlank() || name.isBlank()) continue
+                        val risk = runCatching { RiskLevel.valueOf(obj.optString("riskLevel", "MEDIUM")) }.getOrDefault(RiskLevel.MEDIUM)
+                        val findings = obj.optString("findings").split("\n").filter { it.isNotBlank() }
+                        map[entryId] = ExtensionEntry(
+                            id = entryId,
+                            name = name,
+                            kind = runCatching { ExtensionKind.valueOf(obj.optString("kind")) }.getOrDefault(ExtensionKind.GITHUB_REPO),
+                            sourceUrl = obj.optString("sourceUrl"),
+                            departmentIds = obj.optString("departments").split(",").filter { it.isNotBlank() }.toSet(),
+                            version = obj.optString("version", "latest"),
+                            status = runCatching { ExtensionStatus.valueOf(obj.optString("status")) }.getOrDefault(ExtensionStatus.DISCOVERED),
+                            license = obj.optString("license"),
+                            isFreeOpenSource = obj.optBoolean("isFree", true),
+                            description = obj.optString("description"),
+                            securityReport = SecurityAuditReport(
+                                sourceName = name,
+                                riskLevel = risk,
+                                hasPaidDependencyHint = obj.optBoolean("hasPaidHint", false),
+                                findings = findings
+                            ),
+                            lastMessage = obj.optString("lastMessage"),
+                            stars = obj.optInt("stars", 0)
+                        )
+                    }
+                }
+                out.add(MarketplaceSnapshot(id = id, label = label, timestampMs = ts, entries = map))
+            }
+        }
+        return out
+    }
+
     fun saveChatMessage(
         fromUser: Boolean,
         agentName: String,
         title: String,
         body: String,
         badge: String?,
-        planSteps: List<String>
+        planSteps: List<String>,
+        savedFiles: List<String> = emptyList(),
+        previewHtmlPath: String? = null
     ): Long {
         val cv = ContentValues().apply {
             put("from_user", if (fromUser) 1 else 0)
@@ -386,6 +511,8 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
             put("badge", badge)
             put("plan_steps", planSteps.joinToString("\n"))
             put("timestamp", System.currentTimeMillis())
+            put("saved_files", savedFiles.joinToString("\n"))
+            put("preview_path", previewHtmlPath)
         }
         return writableDatabase.insert("chat_messages", null, cv)
     }
@@ -393,10 +520,12 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
     fun listChatMessages(limit: Int = 60): List<SavedChatMessage> {
         val out = mutableListOf<SavedChatMessage>()
         readableDatabase.rawQuery(
-            "SELECT id, from_user, agent_name, title, body, badge, plan_steps, timestamp FROM chat_messages ORDER BY id DESC LIMIT ?",
+            "SELECT id, from_user, agent_name, title, body, badge, plan_steps, timestamp, saved_files, preview_path FROM chat_messages ORDER BY id DESC LIMIT ?",
             arrayOf(limit.toString())
         ).use { c ->
             while (c.moveToNext()) {
+                val filesRaw = if (c.isNull(8)) "" else c.getString(8)
+                val preview = if (c.isNull(9)) null else c.getString(9)?.takeIf { it.isNotBlank() }
                 out.add(
                     SavedChatMessage(
                         id = c.getLong(0),
@@ -406,7 +535,9 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
                         body = c.getString(4),
                         badge = c.getString(5),
                         planSteps = c.getString(6).split("\n").filter { it.isNotBlank() },
-                        timestampMs = c.getLong(7)
+                        timestampMs = c.getLong(7),
+                        savedFiles = filesRaw.split("\n").filter { it.isNotBlank() },
+                        previewHtmlPath = preview
                     )
                 )
             }
@@ -420,6 +551,6 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
 
     companion object {
         private const val DB_NAME = "rose_os.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

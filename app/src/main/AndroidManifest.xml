@@ -53,6 +53,7 @@
         android:name=".RoseApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -95,7 +96,8 @@
             android:launchMode="singleTop"
             android:showOnLockScreen="true"
             android:taskAffinity=".lockscreen"
-            android:turnScreenOn="true" />
+            android:turnScreenOn="true"
+            tools:targetApi="o_mr1" />
 
         <!-- Accessibility Service: See & Read Screen + Tap/Scroll/Type + Learned App Structures -->
         <service

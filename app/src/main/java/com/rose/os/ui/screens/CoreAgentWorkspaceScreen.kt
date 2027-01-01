@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
@@ -46,8 +47,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.rose.os.core.agents.AgentRuntimeState
 import com.rose.os.core.agents.CoreAgentId
 import com.rose.os.core.agents.RoseEcosystemRegistry
@@ -55,6 +58,7 @@ import com.rose.os.core.ai.AiProviderConfig
 import com.rose.os.core.orchestrator.TaskRunState
 import com.rose.os.core.orchestrator.TaskStepStatus
 import com.rose.os.core.security.UserProfile
+import com.rose.os.platform.workspace.WorkspaceFileInfo
 import com.rose.os.ui.components.AnimatedCoreOrb
 import com.rose.os.ui.components.GlassCard
 import com.rose.os.ui.components.LuminousBadge
@@ -74,7 +78,8 @@ data class UiChatEntry(
     val planSteps: List<String> = emptyList(),
     val animateTyping: Boolean = false,
     val savedFiles: List<String> = emptyList(),
-    val previewHtmlPath: String? = null
+    val previewHtmlPath: String? = null,
+    val pendingConfirmPrompt: String? = null
 )
 
 @Composable
@@ -102,10 +107,14 @@ fun CoreAgentWorkspaceScreen(
     onStopActiveTask: () -> Unit,
     onPreviewFile: (String) -> Unit,
     onExportFile: (String) -> Unit,
+    onDeleteFile: (String) -> Unit = {},
+    workspaceFiles: List<WorkspaceFileInfo> = emptyList(),
+    onConfirmSensitivePrompt: (String) -> Unit = {},
     onVoiceInput: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
     var showProviderPicker by remember { mutableStateOf(false) }
+    var showFilesSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val profile = registry.coreAgent(selectedCore)
@@ -165,6 +174,14 @@ fun CoreAgentWorkspaceScreen(
                             .padding(horizontal = 11.dp, vertical = 6.dp)
                     )
                 }
+            }
+            IconButton(onClick = { showFilesSheet = true }, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Rounded.FolderOpen,
+                    contentDescription = "Workspace files (${workspaceFiles.size})",
+                    tint = if (workspaceFiles.isNotEmpty()) RoseColors.FridayCyan else RoseColors.TextMuted,
+                    modifier = Modifier.size(18.dp)
+                )
             }
             IconButton(onClick = onToggleSpeak, modifier = Modifier.size(32.dp)) {
                 Icon(
@@ -361,6 +378,25 @@ fun CoreAgentWorkspaceScreen(
                                 }
                             }
 
+                            if (!entry.pendingConfirmPrompt.isNullOrBlank()) {
+                                val confirmPrompt = entry.pendingConfirmPrompt
+                                Text(
+                                    "🔐 Authenticate & Run",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(RoseColors.UltronCrimson.copy(alpha = 0.28f))
+                                        .border(0.9.dp, RoseColors.UltronCrimson, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onConfirmSensitivePrompt(confirmPrompt)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+
                             if (isAiFailure) {
                                 Text(
                                     "⚡ Open Smart Connect to fix API / Model →",
@@ -514,6 +550,99 @@ fun CoreAgentWorkspaceScreen(
                     .background(if (isBusy && input.isNotBlank()) RoseColors.JarvisGold else if (input.isNotBlank()) accent else accent.copy(alpha = 0.28f))
             ) {
                 Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = Color.White)
+            }
+        }
+    }
+
+    if (showFilesSheet) {
+        Dialog(onDismissRequest = { showFilesSheet = false }) {
+            GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("WORKSPACE FILES (${workspaceFiles.size})", color = RoseColors.FridayCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                        Text(
+                            "Close",
+                            color = RoseColors.TextMuted,
+                            fontSize = 10.sp,
+                            modifier = Modifier.clickable { showFilesSheet = false }.padding(4.dp)
+                        )
+                    }
+                    if (workspaceFiles.isEmpty()) {
+                        Text(
+                            "No saved files yet. Ask JARVIS to build a landing page or HTML tool — ROSE auto-saves it here for instant preview.",
+                            color = RoseColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().height(260.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(workspaceFiles, key = { it.relativePath }) { file ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(RoseColors.Void.copy(alpha = 0.72f))
+                                        .border(0.8.dp, RoseColors.GlassBorder, RoundedCornerShape(10.dp))
+                                        .padding(9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        file.relativePath,
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text("${file.sizeBytes} bytes", color = RoseColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (file.isHtml) {
+                                            Text(
+                                                "👁 Preview",
+                                                color = Color.White,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(RoseColors.FridayCyan.copy(alpha = 0.28f))
+                                                    .clickable {
+                                                        showFilesSheet = false
+                                                        onPreviewFile(file.relativePath)
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        Text(
+                                            "↓ Export",
+                                            color = RoseColors.Success,
+                                            fontSize = 9.5.sp,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(RoseColors.Success.copy(alpha = 0.16f))
+                                                .clickable {
+                                                    showFilesSheet = false
+                                                    onExportFile(file.relativePath)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                        Text(
+                                            "Delete",
+                                            color = RoseColors.UltronCrimson,
+                                            fontSize = 9.5.sp,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(RoseColors.UltronCrimson.copy(alpha = 0.16f))
+                                                .clickable { onDeleteFile(file.relativePath) }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

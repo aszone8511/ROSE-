@@ -17,8 +17,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,23 +56,24 @@ fun MarketplaceScreen(
     marketplace: CapabilityMarketplaceStore,
     githubClient: GitHubRepoClient,
     mcpClient: McpJsonRpcClient,
-    onPersist: () -> Unit
+    onPersist: () -> Unit,
+    onPersistSnapshots: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(MarketTab.LIBRARY) }
-    var refreshTick by remember { mutableIntStateOf(0) }
     var filterKind by remember { mutableStateOf<ExtensionKind?>(null) }
     var githubQuery by remember { mutableStateOf("") }
     var mcpEndpoint by remember { mutableStateOf("") }
     var newSkillName by remember { mutableStateOf("") }
     var newSkillDesc by remember { mutableStateOf("") }
-    var statusBanner by remember { mutableStateOf("Changes persist locally in SQLite. External tools require audit before activation.") }
+    var statusBanner by remember { mutableStateOf("Changes & snapshots persist in SQLite. External tools require audit before activation.") }
     var busy by remember { mutableStateOf(false) }
 
-    val items = remember(refreshTick, filterKind) {
-        marketplace.listAll().filter { filterKind == null || it.kind == filterKind }
+    val allEntries by marketplace.entriesFlow.collectAsState()
+    val snapshots by marketplace.snapshotsFlow.collectAsState()
+    val items = remember(allEntries, filterKind) {
+        allEntries.filter { filterKind == null || it.kind == filterKind }
     }
-    val snapshots = remember(refreshTick) { marketplace.snapshots() }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -113,32 +114,42 @@ fun MarketplaceScreen(
                                 busy = true
                                 statusBanner = "Searching GitHub..."
                                 scope.launch {
-                                    val found = githubClient.searchRepositories(githubQuery.trim(), limit = 4)
-                                    found.forEach { repo ->
-                                        val readme = githubClient.fetchReadme(repo.fullName).take(2000)
-                                        val audit = SecurityAuditor.audit(repo.fullName, repo.license, readme)
-                                        marketplace.upsert(
-                                            ExtensionEntry(
-                                                id = "gh-${repo.fullName.replace('/', '-')}",
-                                                name = repo.fullName,
-                                                kind = ExtensionKind.GITHUB_REPO,
-                                                sourceUrl = repo.htmlUrl,
-                                                departmentIds = setOf("research", "engineering"),
-                                                version = if (repo.archived) "archived" else "live",
-                                                status = ExtensionStatus.DISCOVERED,
-                                                license = repo.license.ifBlank { "Verify" },
-                                                isFreeOpenSource = true,
-                                                description = repo.description,
-                                                securityReport = audit,
-                                                stars = repo.stars,
-                                                lastMessage = "Discovered via GitHub REST API"
-                                            )
-                                        )
-                                    }
-                                    onPersist()
-                                    statusBanner = if (found.isEmpty()) "No repos found (check network/rate limit)." else "Saved ${found.size} repo(s) to Library."
-                                    if (found.isNotEmpty()) activeTab = MarketTab.LIBRARY
-                                    refreshTick++
+                                    val searchRes = githubClient.searchRepositoriesDetailed(githubQuery.trim(), limit = 4)
+                                    searchRes.fold(
+                                        onSuccess = { found ->
+                                            found.forEach { repo ->
+                                                val readme = githubClient.fetchReadme(repo.fullName).take(2000)
+                                                val audit = SecurityAuditor.audit(repo.fullName, repo.license, readme)
+                                                marketplace.upsert(
+                                                    ExtensionEntry(
+                                                        id = "gh-${repo.fullName.replace('/', '-')}",
+                                                        name = repo.fullName,
+                                                        kind = ExtensionKind.GITHUB_REPO,
+                                                        sourceUrl = repo.htmlUrl,
+                                                        departmentIds = setOf("research", "engineering"),
+                                                        version = if (repo.archived) "archived" else "live",
+                                                        status = ExtensionStatus.DISCOVERED,
+                                                        license = repo.license.ifBlank { "Verify" },
+                                                        isFreeOpenSource = true,
+                                                        description = repo.description,
+                                                        securityReport = audit,
+                                                        stars = repo.stars,
+                                                        lastMessage = "Discovered via GitHub REST API"
+                                                    )
+                                                )
+                                            }
+                                            if (found.isNotEmpty()) {
+                                                onPersist()
+                                                statusBanner = "Saved ${found.size} repo(s) to Library."
+                                                activeTab = MarketTab.LIBRARY
+                                            } else {
+                                                statusBanner = "No GitHub repos matched '${githubQuery.trim()}'."
+                                            }
+                                        },
+                                        onFailure = { err ->
+                                            statusBanner = err.message ?: "GitHub search failed."
+                                        }
+                                    )
                                     busy = false
                                 }
                             }
@@ -177,7 +188,6 @@ fun MarketplaceScreen(
                                     } else {
                                         statusBanner = "No MCP tools returned (endpoint unreachable)."
                                     }
-                                    refreshTick++
                                     busy = false
                                 }
                             }
@@ -217,7 +227,6 @@ fun MarketplaceScreen(
                                 newSkillName = ""
                                 newSkillDesc = ""
                                 activeTab = MarketTab.LIBRARY
-                                refreshTick++
                             }
                         }
                     }
@@ -234,8 +243,8 @@ fun MarketplaceScreen(
                     }
                     HudBtn("Snapshot", RoseColors.JarvisGold) {
                         val snap = marketplace.saveSnapshot("Checkpoint")
-                        statusBanner = "Saved snapshot: ${snap.label}"
-                        refreshTick++
+                        onPersistSnapshots()
+                        statusBanner = "Saved snapshot: ${snap.label} (persisted)"
                     }
                 }
                 if (snapshots.isNotEmpty()) {
@@ -247,8 +256,8 @@ fun MarketplaceScreen(
                         modifier = Modifier.clickable {
                             marketplace.rollback(snapshots.first().id)
                             onPersist()
+                            onPersistSnapshots()
                             statusBanner = "Rolled back to ${snapshots.first().label}"
-                            refreshTick++
                         }
                     )
                 }
@@ -295,7 +304,6 @@ fun MarketplaceScreen(
                                         marketplace.transition(entry.id, nextStatus, "Owner updated")
                                         onPersist()
                                         statusBanner = "${entry.name} → ${nextStatus.label} (saved)"
-                                        refreshTick++
                                     }
                                 }
                             }

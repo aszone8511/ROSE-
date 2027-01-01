@@ -105,7 +105,7 @@ class UrlConnectionTransport(
         value.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ")
 
     companion object {
-        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/4.0"
+        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/5.0"
     }
 }
 

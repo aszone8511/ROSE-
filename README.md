@@ -1,35 +1,30 @@
-# ROSE OS — APEX Edition (`v4.0.0-apex1`)
+# ROSE OS — FORGE Edition (`v5.0.0-forge1`)
 
 **Project ROSE** is a free, open-source, phone-first Android AI assistant, **circular home screen launcher**, and **biometric lock screen overlay** — built with **Kotlin + Jetpack Compose + Material 3** (`minSdk 26`, `targetSdk 35`) and **zero paid dependencies**.
 
 ---
 
-## What's New in `v4.0.0-apex1` (APEX Edition)
+## What's New in `v5.0.0-forge1` (FORGE Edition)
 
-### Hands-Free Cross-App Wake-Word Voice (`ROSE`, `JARVIS`, `FRIDAY`, `ULTRON`)
-- **Always-Listening Foreground Mic Service** (`RoseVoiceService`) keeps listening **even while you're using other apps** (WhatsApp, Instagram, Chrome, etc.) — no need to tap the mic button every time!
-- Supports wake phrases for all 4 core agents: **`Hey Rose`**, **`Hey Jarvis`**, **`Hey Friday`**, **`Hey Ultron`** — and routes your spoken command directly to that agent.
-- **15-second active conversation follow-up window** after ROSE replies so you can talk naturally back and forth.
-- **Floating Cross-App Overlay HUD Pill** (optional overlay permission) + **high-priority live reply notifications** + TTS speech with echo avoidance + notification bar `Pause`/`Stop` controls.
+### Production Reliability, Security & Grounded Memory
+- **Real Biometric Approval Gate**: `MainActivity` now runs native `BiometricPrompt` (`BIOMETRIC_STRONG` + `DEVICE_CREDENTIAL` PIN fallback) when `ULTRON` gates sensitive actions (`termux_run`, self-editing), logs outcomes to `security_events`, and replays the exact approved command automatically.
+- **Live Termux Result Streaming**: `TermuxResultReceiver` stdout/stderr/exit codes now stream straight into Talk and persist to SQLite instead of being silently dropped.
+- **Grounded AI Context & Restart Continuity**: Every cloud AI prompt now receives your top saved memories, learned installed app structures, and active `SKILL.md` skills — and the orchestrator re-seeds the last 16 saved chat turns on relaunch so ROSE remembers your ongoing project.
+- **SQLite DB v3 (Non-Destructive Migration)**: Chat file/preview attachment cards (`saved_files`, `preview_path`) and **Marketplace rollback snapshots** (`marketplace_snapshots`) now survive app restarts.
+- **Reactive Capability Marketplace & Honest GitHub Diagnostics**: `MarketplaceScreen` collects live `StateFlow`s (`entriesFlow`, `snapshotsFlow`) so chat-triggered `github_search` / `create_skill` updates appear immediately, and HTTP 403/429 rate-limit errors surface clearly instead of claiming "no repos found".
+- **Smooth Mic Handoff & Core-Colored Overlay Pill**: Manual voice taps pause and resume `RoseVoiceService` cleanly to prevent `ERROR_RECOGNIZER_BUSY` contention, and the floating cross-app HUD pill matches each core agent's signature color (`ROSE` pink, `FRIDAY` cyan, `JARVIS` gold, `ULTRON` crimson).
+- **Hardened Accessibility & Off-Main DB Writes**: `RoseAccessibilityService` throttles noisy UI events (400 ms snapshot / 1.5 s per-app learn cooldown), wraps node calls against stale UI trees, and writes learned app structures on `Dispatchers.IO`.
+- **In-Talk Workspace Files Picker & WebView Hardening**: Tap the new folder icon right in Talk to preview, export, or delete workspace files; `HtmlPreviewOverlay` now destroys its `WebView` via `DisposableEffect` and shows a dismissible banner on JavaScript runtime errors.
+- **Backup & Lint Hygiene**: Added `backup_rules.xml` (`fullBackupContent`) for API 26–30 parity and cleaned obsolete SDK qualifiers.
 
-### Live Progress Stream + Interrupt & Mid-Task Steering
-- **Never wait in the dark**: long multi-step tasks stream real-time progress steps (`◌ Running`, `✓ Verified`, `⇄ Steered`, `⚠ Check`) with an elapsed timer right inside the Talk feed!
-- **Input & mic stay unlocked while busy**: type or speak new instructions *mid-task* to **steer** the running agent live, or tap **`STOP`** / say `"Jarvis stop"` to halt immediately.
+---
 
-### Real File Creation + Auto-Extraction + Sandboxed Live HTML Preview
-- Built-in workspace tools: **`file_write`**, **`file_read`**, **`file_list`**, **`preview_html`**, **`clipboard_write`**, **`github_search`**, **`create_skill`**, **`proactive_brief`**.
-- **Automatic HTML/CSS/JS extraction**: when you ask ROSE to build a landing page or website, even if a free model replies with markdown code blocks instead of calling `file_write`, ROSE automatically saves the real files into `rose_workspace/`, bundles linked CSS/JS, and attaches **`👁 Live Preview`** + **`↓ Downloads`** buttons right in the chat bubble!
-- Full-screen **Sandboxed Live WebView Preview** with **Mobile / Desktop toggle**, **Code / Preview toggle**, **Reload**, **Copy Code**, and **Save to Downloads (`Downloads/ROSE/`)**.
-
-### Mini Luminous Particle HUD + APEX Intelligence Upgrades
-- **96-particle swirling mini-particle field** (replaces plain dots) with velocity trails, diamond sparks, constellation filaments, and state-reactive vortex/listening waves, plus orbiting micro-sparks around each core's Arc Reactor.
-- **Bounded ReAct Tool Loop** (`AgenticToolLoop`) with `ULTRON` verification on every tool call.
-- **Camera Vision AI** (`Studio → Phone`): capture a real CameraX photo and analyze it via `AiRouter.analyzeImage(...)` (Gemini / OpenRouter / Groq vision-capable free models).
-- **Proactive Whisper Pill** on Home + **Notification Digest** (`Summarize AI` / `Clear`).
-- **Blueprint 2D Office** **`Send Task →`** department dispatch + **3D Neural Galaxy** live status pills & department focus chips + haptic feedback.
-
-### Cloud AI Connection (`v3.0` Fix Preserved — Zero Ollama)
-- 1-tap **Smart Connect** (`Studio → AI Brain`) auto-detects **OpenRouter** (`openrouter/free`), **Google Gemini** (`gemini-helium`), **Groq** (`openai/gpt-oss-120b`), **NVIDIA NIM**, and **Custom OpenAI-compatible** APIs, fetches live models, verifies connectivity, and stores keys encrypted in Android Keystore. *(All offline/local Ollama presets remain removed as requested.)*
+## Core Capabilities (Preserved from `v4.0` APEX & `v3.0` Aura)
+- **Hands-Free Cross-App Wake-Word Voice** (`Hey Rose`, `Hey Jarvis`, `Hey Friday`, `Hey Ultron`) with 15s follow-up window, floating overlay pill, and persistent notification Pause/Stop controls.
+- **Live Progress Stream + Interrupt & Mid-Task Steering** with `STOP` and unlocked input/mic while tasks run.
+- **Real File Creation + Auto-Extraction + Sandboxed Live HTML Preview** (Mobile/Desktop + Code/Preview + Reload + Copy + `Downloads/ROSE/` export).
+- **96-Particle Swirling HUD**, **3 Core Agents + 10 Departments / 100 Sub-Agents**, **2D Blueprint Office**, **3D Neural Galaxy**, **CameraX Vision AI**, and **Proactive Whisper Pill**.
+- **Cloud AI Connection (Zero Ollama)**: 1-tap **Smart Connect** for **OpenRouter** (`openrouter/free`), **Google Gemini** (`gemini-helium`), **Groq** (`openai/gpt-oss-120b`), **NVIDIA NIM**, and **Custom OpenAI-compatible** APIs.
 
 ---
 
