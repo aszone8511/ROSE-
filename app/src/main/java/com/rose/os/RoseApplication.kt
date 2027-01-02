@@ -101,6 +101,14 @@ class RoseApplication : Application() {
         private set
     lateinit var skillReplayEngine: com.rose.os.core.skills.SkillReplayEngine
         private set
+    lateinit var evolutionRepo: com.rose.os.core.evolution.EvolutionRepository
+        private set
+    lateinit var gepaEvolver: com.rose.os.core.evolution.GepaPromptEvolver
+        private set
+    lateinit var dreamBudgetStore: com.rose.os.core.evolution.DreamBudgetStore
+        private set
+    lateinit var dreamCycleEngine: com.rose.os.core.evolution.DreamCycleEngine
+        private set
 
     val transport = UrlConnectionTransport()
 
@@ -271,6 +279,50 @@ class RoseApplication : Application() {
                 vault.getString("account_429_until_$accountId", "0").toLongOrNull() ?: 0L
             }
         }
+
+        evolutionRepo = object : com.rose.os.core.evolution.EvolutionRepository {
+            override fun upsertEvalCase(evalCase: com.rose.os.core.evolution.EvalCase) { runCatching { db.upsertEvalCase(evalCase) } }
+            override fun listEvalCases(limit: Int) = runCatching { db.listEvalCases(limit) }.getOrDefault(emptyList())
+            override fun upsertEvalRun(run: com.rose.os.core.evolution.EvalRun) { runCatching { db.upsertEvalRun(run) } }
+            override fun listEvalRuns(agentId: String?, limit: Int) =
+                runCatching { db.listEvalRuns(agentId, limit) }.getOrDefault(emptyList())
+            override fun upsertPromptVariant(variant: com.rose.os.core.evolution.PromptVariant) { runCatching { db.upsertPromptVariant(variant) } }
+            override fun getPromptVariant(variantId: String) = runCatching { db.getPromptVariant(variantId) }.getOrNull()
+            override fun listPromptVariants(agentId: String?, limit: Int) =
+                runCatching { db.listPromptVariants(agentId, limit) }.getOrDefault(emptyList())
+            override fun upsertDreamInsight(insight: com.rose.os.core.evolution.DreamInsight) { runCatching { db.upsertDreamInsight(insight) } }
+            override fun listDreamInsights(limit: Int) = runCatching { db.listDreamInsights(limit) }.getOrDefault(emptyList())
+            override fun upsertProposal(proposal: com.rose.os.core.evolution.EvolutionProposal) { runCatching { db.upsertEvolutionProposal(proposal) } }
+            override fun getProposal(proposalId: String) = runCatching { db.getEvolutionProposal(proposalId) }.getOrNull()
+            override fun listProposals(limit: Int) = runCatching { db.listEvolutionProposals(limit) }.getOrDefault(emptyList())
+        }
+        dreamBudgetStore = object : com.rose.os.core.evolution.DreamBudgetStore {
+            override fun getBudgetDate(): String = vault.getString("dream_budget_date", "")
+            override fun getAttemptsToday(): Int = vault.getString("dream_http_attempts_today", "0").toIntOrNull() ?: 0
+            override fun saveBudget(dateIso: String, attempts: Int) {
+                vault.putString("dream_budget_date", dateIso)
+                vault.putString("dream_http_attempts_today", attempts.toString())
+            }
+        }
+        gepaEvolver = com.rose.os.core.evolution.GepaPromptEvolver(
+            modelRegistry = modelRegistry,
+            evolutionRepo = evolutionRepo,
+            onPersistAgentConfig = { cfg -> appScope.launch(Dispatchers.IO) { runCatching { db.upsertAgentModelConfig(cfg) } } },
+            autoPromoteEnabled = { vault.getString("auto_promote_tier2", "true") != "false" }
+        )
+        dreamCycleEngine = com.rose.os.core.evolution.DreamCycleEngine(
+            episodeRepo = episodeRepo,
+            evolutionRepo = evolutionRepo,
+            gepaEvolver = gepaEvolver,
+            modelRegistry = modelRegistry,
+            budgetStore = dreamBudgetStore,
+            skillRepo = skillRepo,
+            configProvider = {
+                com.rose.os.core.evolution.DreamConfig(
+                    dailyHttpAttemptCap = (vault.getString("dream_daily_http_cap", "12").toIntOrNull() ?: 12).coerceIn(2, 40)
+                )
+            }
+        )
 
         if (db.listUsers().isEmpty()) {
             db.upsertUser(
@@ -670,7 +722,12 @@ class RoseApplication : Application() {
                 episodeRepo = episodeRepo
             ),
             skillReplayEngine = skillReplayEngine,
-            isGuestLockedProvider = { _isGuestLocked.value }
+            isGuestLockedProvider = { _isGuestLocked.value },
+            activePromptVariantProvider = { taskClassId ->
+                evolutionRepo.listPromptVariants(taskClassId, limit = 10)
+                    .firstOrNull { it.status == com.rose.os.core.evolution.VariantStatus.PROMOTED }
+                    ?.variantId
+            }
         ).also { sharedOrchestrator = it }
     }
 

@@ -1571,6 +1571,250 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         }
     }.getOrDefault(emptyList())
 
+    fun upsertEvalCase(ec: com.rose.os.core.evolution.EvalCase) {
+        val cv = ContentValues().apply {
+            put("case_id", ec.caseId)
+            put("category", ec.category)
+            put("prompt", ec.prompt)
+            put("fixture_json", ec.fixtureJson)
+            put("expected_checks_json", ec.expectedChecksJson)
+            put("eval_tier", ec.evalTier.name)
+            put("is_frozen", if (ec.isFrozen) 1 else 0)
+            put("source_episode_id", ec.sourceEpisodeId)
+            put("created_at_ms", ec.createdAtMs)
+        }
+        writableDatabase.insertWithOnConflict("eval_cases", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listEvalCases(limit: Int = 200): List<com.rose.os.core.evolution.EvalCase> {
+        val out = mutableListOf<com.rose.os.core.evolution.EvalCase>()
+        readableDatabase.rawQuery(
+            "SELECT case_id,category,prompt,fixture_json,expected_checks_json,eval_tier,is_frozen,source_episode_id,created_at_ms FROM eval_cases ORDER BY is_frozen DESC, created_at_ms DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.evolution.EvalCase(
+                        caseId = c.getString(0),
+                        category = c.getString(1),
+                        prompt = c.getString(2),
+                        fixtureJson = c.getString(3),
+                        expectedChecksJson = c.getString(4),
+                        evalTier = runCatching { com.rose.os.core.evolution.EvalTier.valueOf(c.getString(5)) }.getOrDefault(com.rose.os.core.evolution.EvalTier.DETERMINISTIC),
+                        isFrozen = c.getInt(6) == 1,
+                        sourceEpisodeId = if (c.isNull(7)) null else c.getString(7),
+                        createdAtMs = c.getLong(8)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun upsertEvalRun(r: com.rose.os.core.evolution.EvalRun) {
+        val cv = ContentValues().apply {
+            put("run_id", r.runId)
+            put("variant_id", r.variantId)
+            put("agent_id", r.agentId)
+            put("eval_tier", r.evalTier.name)
+            put("pass_rate", r.passRate)
+            put("avg_tokens", r.avgTokens)
+            put("avg_latency_ms", r.avgLatencyMs)
+            put("prompt_chars", r.promptChars)
+            put("judge_mode", r.judgeMode.name)
+            put("judge_model_id", r.judgeModelId)
+            put("details_json", r.detailsJson)
+            put("created_at_ms", r.createdAtMs)
+        }
+        writableDatabase.insertWithOnConflict("eval_runs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listEvalRuns(agentId: String? = null, limit: Int = 100): List<com.rose.os.core.evolution.EvalRun> {
+        val out = mutableListOf<com.rose.os.core.evolution.EvalRun>()
+        val (sql, args) = if (agentId.isNullOrBlank()) {
+            "SELECT run_id,variant_id,agent_id,eval_tier,pass_rate,avg_tokens,avg_latency_ms,prompt_chars,judge_mode,judge_model_id,details_json,created_at_ms FROM eval_runs ORDER BY created_at_ms DESC LIMIT ?" to arrayOf(limit.toString())
+        } else {
+            "SELECT run_id,variant_id,agent_id,eval_tier,pass_rate,avg_tokens,avg_latency_ms,prompt_chars,judge_mode,judge_model_id,details_json,created_at_ms FROM eval_runs WHERE agent_id = ? ORDER BY created_at_ms DESC LIMIT ?" to arrayOf(agentId, limit.toString())
+        }
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.evolution.EvalRun(
+                        runId = c.getString(0),
+                        variantId = c.getString(1),
+                        agentId = c.getString(2),
+                        evalTier = runCatching { com.rose.os.core.evolution.EvalTier.valueOf(c.getString(3)) }.getOrDefault(com.rose.os.core.evolution.EvalTier.DETERMINISTIC),
+                        passRate = c.getDouble(4),
+                        avgTokens = c.getDouble(5),
+                        avgLatencyMs = c.getDouble(6),
+                        promptChars = c.getInt(7),
+                        judgeMode = runCatching { com.rose.os.core.evolution.JudgeMode.valueOf(c.getString(8)) }.getOrDefault(com.rose.os.core.evolution.JudgeMode.DETERMINISTIC),
+                        judgeModelId = c.getString(9),
+                        detailsJson = c.getString(10),
+                        createdAtMs = c.getLong(11)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun upsertPromptVariant(v: com.rose.os.core.evolution.PromptVariant) {
+        val cv = ContentValues().apply {
+            put("variant_id", v.variantId)
+            put("parent_id", v.parentId)
+            put("agent_id", v.agentId)
+            put("instructions", v.instructions)
+            if (v.temperature != null) put("temperature", v.temperature.toDouble()) else putNull("temperature")
+            if (v.maxTokens != null) put("max_tokens", v.maxTokens) else putNull("max_tokens")
+            put("fallback_targets_json", v.fallbackTargetsJson)
+            put("context_policy_json", v.contextPolicyJson)
+            put("timeout_policy_json", v.timeoutPolicyJson)
+            put("base_config_snapshot_json", v.baseConfigSnapshotJson)
+            put("pareto_active", if (v.paretoActive) 1 else 0)
+            put("status", v.status.name)
+            put("eval_run_id", v.evalRunId)
+            if (v.promotedAtMs != null) put("promoted_at_ms", v.promotedAtMs) else putNull("promoted_at_ms")
+            put("created_at_ms", v.createdAtMs)
+        }
+        writableDatabase.insertWithOnConflict("prompt_variants", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getPromptVariant(variantId: String): com.rose.os.core.evolution.PromptVariant? {
+        readableDatabase.rawQuery(
+            "SELECT variant_id,parent_id,agent_id,instructions,temperature,max_tokens,fallback_targets_json,context_policy_json,timeout_policy_json,base_config_snapshot_json,pareto_active,status,eval_run_id,promoted_at_ms,created_at_ms FROM prompt_variants WHERE variant_id = ?",
+            arrayOf(variantId)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return parseVariantRow(c)
+        }
+    }
+
+    fun listPromptVariants(agentId: String? = null, limit: Int = 100): List<com.rose.os.core.evolution.PromptVariant> {
+        val out = mutableListOf<com.rose.os.core.evolution.PromptVariant>()
+        val (sql, args) = if (agentId.isNullOrBlank()) {
+            "SELECT variant_id,parent_id,agent_id,instructions,temperature,max_tokens,fallback_targets_json,context_policy_json,timeout_policy_json,base_config_snapshot_json,pareto_active,status,eval_run_id,promoted_at_ms,created_at_ms FROM prompt_variants ORDER BY created_at_ms DESC LIMIT ?" to arrayOf(limit.toString())
+        } else {
+            "SELECT variant_id,parent_id,agent_id,instructions,temperature,max_tokens,fallback_targets_json,context_policy_json,timeout_policy_json,base_config_snapshot_json,pareto_active,status,eval_run_id,promoted_at_ms,created_at_ms FROM prompt_variants WHERE agent_id = ? ORDER BY created_at_ms DESC LIMIT ?" to arrayOf(agentId, limit.toString())
+        }
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) out.add(parseVariantRow(c))
+        }
+        return out
+    }
+
+    private fun parseVariantRow(c: android.database.Cursor) = com.rose.os.core.evolution.PromptVariant(
+        variantId = c.getString(0),
+        parentId = if (c.isNull(1)) null else c.getString(1),
+        agentId = c.getString(2),
+        instructions = c.getString(3),
+        temperature = if (c.isNull(4)) null else c.getDouble(4).toFloat(),
+        maxTokens = if (c.isNull(5)) null else c.getInt(5),
+        fallbackTargetsJson = c.getString(6),
+        contextPolicyJson = c.getString(7),
+        timeoutPolicyJson = c.getString(8),
+        baseConfigSnapshotJson = c.getString(9),
+        paretoActive = c.getInt(10) == 1,
+        status = runCatching { com.rose.os.core.evolution.VariantStatus.valueOf(c.getString(11)) }.getOrDefault(com.rose.os.core.evolution.VariantStatus.CANDIDATE),
+        evalRunId = if (c.isNull(12)) null else c.getString(12),
+        promotedAtMs = if (c.isNull(13)) null else c.getLong(13),
+        createdAtMs = c.getLong(14)
+    )
+
+    fun upsertDreamInsight(raw: com.rose.os.core.evolution.DreamInsight) {
+        val i = raw.sanitized()
+        val cv = ContentValues().apply {
+            put("insight_id", i.insightId)
+            put("kind", i.kind.name)
+            put("hypothesis", i.hypothesis)
+            put("evidence_count", i.evidenceCount)
+            put("status", i.status)
+            put("created_at_ms", i.createdAtMs)
+        }
+        writableDatabase.insertWithOnConflict("dream_insights", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listDreamInsights(limit: Int = 100): List<com.rose.os.core.evolution.DreamInsight> {
+        val out = mutableListOf<com.rose.os.core.evolution.DreamInsight>()
+        readableDatabase.rawQuery(
+            "SELECT insight_id,kind,hypothesis,evidence_count,status,created_at_ms FROM dream_insights ORDER BY created_at_ms DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.evolution.DreamInsight(
+                        insightId = c.getString(0),
+                        kind = runCatching { com.rose.os.core.evolution.InsightKind.valueOf(c.getString(1)) }.getOrDefault(com.rose.os.core.evolution.InsightKind.FAILURE_CLUSTER),
+                        hypothesis = c.getString(2),
+                        evidenceCount = c.getInt(3),
+                        status = c.getString(4),
+                        createdAtMs = c.getLong(5)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun upsertEvolutionProposal(raw: com.rose.os.core.evolution.EvolutionProposal) {
+        val p = raw.sanitized()
+        val cv = ContentValues().apply {
+            put("proposal_id", p.proposalId)
+            put("tier", p.tier)
+            put("title", p.title)
+            put("rationale", p.rationale)
+            put("target_ref", p.targetRef)
+            put("branch_name", p.branchName)
+            if (p.prNumber != null) put("pr_number", p.prNumber) else putNull("pr_number")
+            put("pr_url", p.prUrl)
+            put("head_sha", p.headSha)
+            put("ci_status", p.ciStatus)
+            put("diff_summary", p.diffSummary)
+            put("score_delta_json", p.scoreDeltaJson)
+            put("status", p.status.name)
+            put("created_at_ms", p.createdAtMs)
+        }
+        writableDatabase.insertWithOnConflict("evolution_proposals", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getEvolutionProposal(proposalId: String): com.rose.os.core.evolution.EvolutionProposal? {
+        readableDatabase.rawQuery(
+            "SELECT proposal_id,tier,title,rationale,target_ref,branch_name,pr_number,pr_url,head_sha,ci_status,diff_summary,score_delta_json,status,created_at_ms FROM evolution_proposals WHERE proposal_id = ?",
+            arrayOf(proposalId)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return parseProposalRow(c)
+        }
+    }
+
+    fun listEvolutionProposals(limit: Int = 100): List<com.rose.os.core.evolution.EvolutionProposal> {
+        val out = mutableListOf<com.rose.os.core.evolution.EvolutionProposal>()
+        readableDatabase.rawQuery(
+            "SELECT proposal_id,tier,title,rationale,target_ref,branch_name,pr_number,pr_url,head_sha,ci_status,diff_summary,score_delta_json,status,created_at_ms FROM evolution_proposals ORDER BY created_at_ms DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) out.add(parseProposalRow(c))
+        }
+        return out
+    }
+
+    private fun parseProposalRow(c: android.database.Cursor) = com.rose.os.core.evolution.EvolutionProposal(
+        proposalId = c.getString(0),
+        tier = c.getInt(1),
+        title = c.getString(2),
+        rationale = c.getString(3),
+        targetRef = c.getString(4),
+        branchName = if (c.isNull(5)) null else c.getString(5),
+        prNumber = if (c.isNull(6)) null else c.getInt(6),
+        prUrl = if (c.isNull(7)) null else c.getString(7),
+        headSha = if (c.isNull(8)) null else c.getString(8),
+        ciStatus = c.getString(9),
+        diffSummary = c.getString(10),
+        scoreDeltaJson = c.getString(11),
+        status = runCatching { com.rose.os.core.evolution.ProposalStatus.valueOf(c.getString(12)) }.getOrDefault(com.rose.os.core.evolution.ProposalStatus.PENDING),
+        createdAtMs = c.getLong(13)
+    )
+
     companion object {
         private const val DB_NAME = "rose_os.db"
         private const val DB_VERSION = 5
