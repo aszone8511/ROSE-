@@ -8,14 +8,23 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Read app versionName
+        id: meta
+        run: |
+          VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version_name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Detected versionName: ${VER}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6.3.0
@@ -28,28 +37,68 @@ jobs:
         with:
           gradle-version: '8.8'
 
+      - name: Configure optional stable signing keystore
+        id: signing
+        env:
+          ROSE_KEYSTORE_BASE64: ${{ secrets.ROSE_KEYSTORE_BASE64 }}
+          ROSE_KEYSTORE_PASSWORD: ${{ secrets.ROSE_KEYSTORE_PASSWORD }}
+          ROSE_KEY_ALIAS: ${{ secrets.ROSE_KEY_ALIAS }}
+          ROSE_KEY_PASSWORD: ${{ secrets.ROSE_KEY_PASSWORD }}
+        run: |
+          if [ -n "${ROSE_KEYSTORE_BASE64}" ] && [ -n "${ROSE_KEYSTORE_PASSWORD}" ] && [ -n "${ROSE_KEY_ALIAS}" ] && [ -n "${ROSE_KEY_PASSWORD}" ]; then
+            KS_PATH="${RUNNER_TEMP}/rose-stable.jks"
+            printf '%s' "${ROSE_KEYSTORE_BASE64}" | base64 --decode > "${KS_PATH}"
+            CERT_SHA=$(keytool -list -v -keystore "${KS_PATH}" -alias "${ROSE_KEY_ALIAS}" -storepass "${ROSE_KEYSTORE_PASSWORD}" 2>/dev/null | grep -i "SHA256:" | head -n1 | sed -E 's/.*SHA256:\s*//; s/://g' | tr 'A-F' 'a-f')
+            echo "ROSE_KEYSTORE_PATH=${KS_PATH}" >> "$GITHUB_ENV"
+            echo "ROSE_EXPECTED_CERT_SHA256=${CERT_SHA}" >> "$GITHUB_ENV"
+            echo "Stable signing keystore configured (cert sha256 length: ${#CERT_SHA})."
+          else
+            echo "Notice: Stable keystore secrets not configured yet — falling back to ephemeral debug keystore. Add ROSE_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD secrets to enable cert-pinned seamless OTA updates."
+          fi
+
       - name: Run Unit Tests
         run: gradle testDebugUnitTest --stacktrace
+
+      - name: Run Android Lint
+        run: gradle lintDebug --stacktrace
 
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Rename APK for direct download
-        run: cp app/build/outputs/apk/debug/app-debug.apk ROSE-OS-latest.apk
+      - name: Prepare APK and SHA-256 checksum
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk ROSE-OS-latest.apk
+          sha256sum ROSE-OS-latest.apk | awk '{print $1}' > ROSE-OS-latest.apk.sha256
+          echo "SHA-256: $(cat ROSE-OS-latest.apk.sha256)"
 
       - name: Upload ROSE Debug APK Artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ROSE-OS-debug-apk
-          path: ROSE-OS-latest.apk
+          path: |
+            ROSE-OS-latest.apk
+            ROSE-OS-latest.apk.sha256
           retention-days: 30
 
+  publish-release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v7.0.0
+        with:
+          name: ROSE-OS-debug-apk
+
       - name: Publish Direct Download Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3.1.1
         with:
-          tag_name: v9.0.0-helix1
-          name: "ROSE OS v9.0.0-helix1 — Helix Edition (Direct APK)"
-          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android—no unzipping needed! New in Helix v9.0: per-agent model registry & routing (8 specialists, VaultKeyRef, recorded fallbacks, Studio matrix); multi-step autonomous DAG execution with cycle checks, live steering & independent evidence verification; silent 7-state wake-word engine (chime OFF by default, zero 1 Hz SpeechRecognizer beep loop, pluggable OfflineKeywordSpotter); cross-app draggable 48dp overlay orb & expandable sheet + Quick Settings tile ('Ask ROSE') + media/volume/brightness/Downloads/share/browser/swipe/API 30+ screenshot vision tools; redesigned Office (Pulse, Docs, Tasks, Roster — zero Demo Flow) & static layered Topology map (optional 3D Orbit OFF) with real age-decayed AgentMessage edges; event-driven AgentMessageBus with caps, dedup & Doze-aware native JobScheduler maintenance; single ROSE user-facing voice & collapsible 'Behind the scenes' trace; DB v4 Guest chat isolation & auto-purge, fail-closed tool permissions, BiometricPrompt gate for high-risk Marketplace activations, opt-in Accessibility passive learning (default OFF) & banking/UPI/password blocklist."
-          files: ROSE-OS-latest.apk
+          tag_name: v${{ needs.build.outputs.version_name }}
+          name: "ROSE OS v${{ needs.build.outputs.version_name }} — Direct APK"
+          body: "Tap **ROSE-OS-latest.apk** below to download and install directly on Android. Checksum file **ROSE-OS-latest.apk.sha256** is included for verified in-app OTA updates.\n\nSHA-256: verified automatically by ROSE v10+ OTA updater."
+          files: |
+            ROSE-OS-latest.apk
+            ROSE-OS-latest.apk.sha256
           make_latest: true

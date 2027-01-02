@@ -12,8 +12,11 @@ android {
         applicationId = "com.rose.os"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "9.0.0-helix1"
+        versionCode = 11
+        versionName = "10.0.0-genesis1"
+
+        val otaCertPin = System.getenv("ROSE_EXPECTED_CERT_SHA256")?.trim().orEmpty()
+        buildConfigField("String", "OTA_EXPECTED_CERT_SHA256", "\"$otaCertPin\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -21,9 +24,35 @@ android {
         }
     }
 
+    val stableKeystorePath = System.getenv("ROSE_KEYSTORE_PATH")?.trim().orEmpty()
+    val stableKeystoreFile = if (stableKeystorePath.isNotBlank()) file(stableKeystorePath) else null
+    val hasStableSigning = stableKeystoreFile != null && stableKeystoreFile.exists() &&
+        !System.getenv("ROSE_KEYSTORE_PASSWORD").isNullOrBlank() &&
+        !System.getenv("ROSE_KEY_ALIAS").isNullOrBlank() &&
+        !System.getenv("ROSE_KEY_PASSWORD").isNullOrBlank()
+
+    signingConfigs {
+        if (hasStableSigning) {
+            create("roseStable") {
+                storeFile = stableKeystoreFile
+                storePassword = System.getenv("ROSE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ROSE_KEY_ALIAS")
+                keyPassword = System.getenv("ROSE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasStableSigning) {
+                signingConfig = signingConfigs.getByName("roseStable")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (hasStableSigning) {
+                signingConfig = signingConfigs.getByName("roseStable")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

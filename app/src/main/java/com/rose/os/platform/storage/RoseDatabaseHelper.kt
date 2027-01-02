@@ -115,6 +115,7 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         createV2Tables(db)
         createV3TablesAndColumns(db)
         createV4ColumnsAndIndexes(db)
+        createV5Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -126,6 +127,9 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         }
         if (oldVersion < 4) {
             createV4ColumnsAndIndexes(db)
+        }
+        if (oldVersion < 5) {
+            createV5Tables(db)
         }
     }
 
@@ -950,8 +954,327 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         )
     }
 
+    private fun createV5Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS ui_nodes (
+                node_hash TEXT PRIMARY KEY,
+                package_name TEXT NOT NULL,
+                activity_hint TEXT NOT NULL DEFAULT '',
+                structural_sig TEXT NOT NULL,
+                anchor_labels_json TEXT NOT NULL DEFAULT '[]',
+                visit_count INTEGER NOT NULL DEFAULT 1,
+                last_seen_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ui_nodes_pkg ON ui_nodes(package_name)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS ui_edges (
+                edge_id TEXT PRIMARY KEY,
+                package_name TEXT NOT NULL,
+                from_node TEXT NOT NULL,
+                to_node TEXT NOT NULL,
+                action_kind TEXT NOT NULL,
+                target_selector TEXT NOT NULL,
+                success_alpha REAL NOT NULL DEFAULT 1.0,
+                fail_beta REAL NOT NULL DEFAULT 1.0,
+                is_sensitive INTEGER NOT NULL DEFAULT 0,
+                avg_latency_ms REAL NOT NULL DEFAULT 0.0,
+                last_used_ms INTEGER NOT NULL,
+                UNIQUE(from_node, action_kind, target_selector, to_node)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ui_edges_pkg_from ON ui_edges(package_name, from_node)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS compiled_skills (
+                skill_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                intent_pattern TEXT NOT NULL,
+                slots_json TEXT NOT NULL DEFAULT '[]',
+                steps_json TEXT NOT NULL DEFAULT '[]',
+                preconditions_json TEXT NOT NULL DEFAULT '[]',
+                postconditions_json TEXT NOT NULL DEFAULT '[]',
+                origin_episode_ids TEXT NOT NULL DEFAULT '[]',
+                success_count INTEGER NOT NULL DEFAULT 0,
+                fail_count INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS episodes (
+                episode_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                goal_text TEXT NOT NULL,
+                task_class TEXT NOT NULL,
+                route_mode TEXT NOT NULL,
+                skill_id TEXT,
+                prompt_variant_id TEXT,
+                agent_model_map_json TEXT NOT NULL DEFAULT '{}',
+                outcome_status TEXT NOT NULL,
+                error_class TEXT NOT NULL DEFAULT 'NONE',
+                error_detail TEXT NOT NULL DEFAULT '',
+                verifier_checks_json TEXT NOT NULL DEFAULT '[]',
+                repaired_from_sys1 INTEGER NOT NULL DEFAULT 0,
+                predicted_conf REAL NOT NULL DEFAULT 0.5,
+                verified_score REAL NOT NULL DEFAULT 0.0,
+                tokens_est INTEGER NOT NULL DEFAULT 0,
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                is_guest INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_episodes_class_time ON episodes(task_class, created_at_ms)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS tool_reliability (
+                key TEXT PRIMARY KEY,
+                sample_count INTEGER NOT NULL DEFAULT 0,
+                alpha REAL NOT NULL DEFAULT 1.0,
+                beta REAL NOT NULL DEFAULT 1.0,
+                avg_latency_ms REAL NOT NULL DEFAULT 0.0,
+                avg_tokens_est REAL NOT NULL DEFAULT 0.0,
+                last_updated_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS eval_cases (
+                case_id TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                fixture_json TEXT NOT NULL DEFAULT '{}',
+                expected_checks_json TEXT NOT NULL DEFAULT '[]',
+                eval_tier TEXT NOT NULL DEFAULT 'DETERMINISTIC',
+                is_frozen INTEGER NOT NULL DEFAULT 1,
+                source_episode_id TEXT,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS eval_runs (
+                run_id TEXT PRIMARY KEY,
+                variant_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                eval_tier TEXT NOT NULL DEFAULT 'DETERMINISTIC',
+                pass_rate REAL NOT NULL DEFAULT 0.0,
+                avg_tokens REAL NOT NULL DEFAULT 0.0,
+                avg_latency_ms REAL NOT NULL DEFAULT 0.0,
+                prompt_chars INTEGER NOT NULL DEFAULT 0,
+                judge_mode TEXT NOT NULL DEFAULT 'DETERMINISTIC',
+                judge_model_id TEXT NOT NULL DEFAULT '',
+                details_json TEXT NOT NULL DEFAULT '{}',
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS prompt_variants (
+                variant_id TEXT PRIMARY KEY,
+                parent_id TEXT,
+                agent_id TEXT NOT NULL,
+                instructions TEXT NOT NULL,
+                temperature REAL,
+                max_tokens INTEGER,
+                fallback_targets_json TEXT NOT NULL DEFAULT '[]',
+                context_policy_json TEXT NOT NULL DEFAULT '{}',
+                timeout_policy_json TEXT NOT NULL DEFAULT '{}',
+                base_config_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                pareto_active INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'CANDIDATE',
+                eval_run_id TEXT,
+                promoted_at_ms INTEGER,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS dream_insights (
+                insight_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                hypothesis TEXT NOT NULL,
+                evidence_count INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'OPEN',
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS evolution_proposals (
+                proposal_id TEXT PRIMARY KEY,
+                tier INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                rationale TEXT NOT NULL,
+                target_ref TEXT NOT NULL DEFAULT '',
+                branch_name TEXT,
+                pr_number INTEGER,
+                pr_url TEXT,
+                head_sha TEXT,
+                ci_status TEXT NOT NULL DEFAULT 'NONE',
+                diff_summary TEXT NOT NULL DEFAULT '',
+                score_delta_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    fun recordEpisode(raw: com.rose.os.core.memory.EpisodeRecord) {
+        val ep = raw.sanitized()
+        val cv = ContentValues().apply {
+            put("episode_id", ep.episodeId)
+            put("task_id", ep.taskId)
+            put("goal_text", ep.goalText)
+            put("task_class", ep.taskClass.name)
+            put("route_mode", ep.routeMode.name)
+            put("skill_id", ep.skillId)
+            put("prompt_variant_id", ep.promptVariantId)
+            put("agent_model_map_json", ep.agentModelMapJson)
+            put("outcome_status", ep.outcomeStatus)
+            put("error_class", ep.errorClass.name)
+            put("error_detail", ep.errorDetail)
+            put("verifier_checks_json", ep.verifierChecksJson)
+            put("repaired_from_sys1", if (ep.repairedFromSys1) 1 else 0)
+            put("predicted_conf", ep.predictedConf.toDouble())
+            put("verified_score", ep.verifiedScore.toDouble())
+            put("tokens_est", ep.tokensEst)
+            put("latency_ms", ep.latencyMs)
+            put("is_guest", if (ep.isGuest) 1 else 0)
+            put("created_at_ms", ep.createdAtMs)
+        }
+        writableDatabase.insertWithOnConflict("episodes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listEpisodes(limit: Int = 200, includeGuest: Boolean = false): List<com.rose.os.core.memory.EpisodeRecord> {
+        val out = mutableListOf<com.rose.os.core.memory.EpisodeRecord>()
+        val sql = if (includeGuest) {
+            "SELECT episode_id,task_id,goal_text,task_class,route_mode,skill_id,prompt_variant_id,agent_model_map_json,outcome_status,error_class,error_detail,verifier_checks_json,repaired_from_sys1,predicted_conf,verified_score,tokens_est,latency_ms,is_guest,created_at_ms FROM episodes ORDER BY created_at_ms DESC LIMIT ?"
+        } else {
+            "SELECT episode_id,task_id,goal_text,task_class,route_mode,skill_id,prompt_variant_id,agent_model_map_json,outcome_status,error_class,error_detail,verifier_checks_json,repaired_from_sys1,predicted_conf,verified_score,tokens_est,latency_ms,is_guest,created_at_ms FROM episodes WHERE is_guest = 0 ORDER BY created_at_ms DESC LIMIT ?"
+        }
+        readableDatabase.rawQuery(sql, arrayOf(limit.toString())).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.memory.EpisodeRecord(
+                        episodeId = c.getString(0),
+                        taskId = c.getString(1),
+                        goalText = c.getString(2),
+                        taskClass = runCatching { com.rose.os.core.memory.TaskClass.valueOf(c.getString(3)) }.getOrDefault(com.rose.os.core.memory.TaskClass.GENERAL_CHAT),
+                        routeMode = runCatching { com.rose.os.core.memory.RouteMode.valueOf(c.getString(4)) }.getOrDefault(com.rose.os.core.memory.RouteMode.SYS2_SIMPLE),
+                        skillId = if (c.isNull(5)) null else c.getString(5),
+                        promptVariantId = if (c.isNull(6)) null else c.getString(6),
+                        agentModelMapJson = c.getString(7),
+                        outcomeStatus = c.getString(8),
+                        errorClass = runCatching { com.rose.os.core.memory.ErrorClass.valueOf(c.getString(9)) }.getOrDefault(com.rose.os.core.memory.ErrorClass.NONE),
+                        errorDetail = c.getString(10),
+                        verifierChecksJson = c.getString(11),
+                        repairedFromSys1 = c.getInt(12) == 1,
+                        predictedConf = c.getDouble(13).toFloat(),
+                        verifiedScore = c.getDouble(14).toFloat(),
+                        tokensEst = c.getInt(15),
+                        latencyMs = c.getLong(16),
+                        isGuest = c.getInt(17) == 1,
+                        createdAtMs = c.getLong(18)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun deleteGuestEpisodes(): Int = writableDatabase.delete("episodes", "is_guest = 1", null)
+
+    fun getToolReliability(key: String): com.rose.os.core.memory.ToolReliabilityStats? {
+        readableDatabase.rawQuery(
+            "SELECT key,sample_count,alpha,beta,avg_latency_ms,avg_tokens_est,last_updated_ms FROM tool_reliability WHERE key = ?",
+            arrayOf(key)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return com.rose.os.core.memory.ToolReliabilityStats(
+                key = c.getString(0),
+                sampleCount = c.getInt(1),
+                alpha = c.getDouble(2),
+                beta = c.getDouble(3),
+                avgLatencyMs = c.getDouble(4),
+                avgTokensEst = c.getDouble(5),
+                lastUpdatedMs = c.getLong(6)
+            )
+        }
+    }
+
+    fun updateToolReliability(key: String, success: Boolean, latencyMs: Long, tokensEst: Int) {
+        val prev = getToolReliability(key) ?: com.rose.os.core.memory.ToolReliabilityStats(
+            key = key, sampleCount = 0, alpha = 1.0, beta = 1.0, avgLatencyMs = 0.0, avgTokensEst = 0.0
+        )
+        val nextN = prev.sampleCount + 1
+        val nextLat = ((prev.avgLatencyMs * prev.sampleCount) + latencyMs.coerceAtLeast(0L)) / nextN
+        val nextTok = ((prev.avgTokensEst * prev.sampleCount) + tokensEst.coerceAtLeast(0)) / nextN
+        val cv = ContentValues().apply {
+            put("key", key)
+            put("sample_count", nextN)
+            put("alpha", prev.alpha + if (success) 1.0 else 0.0)
+            put("beta", prev.beta + if (success) 0.0 else 1.0)
+            put("avg_latency_ms", nextLat)
+            put("avg_tokens_est", nextTok)
+            put("last_updated_ms", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("tool_reliability", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun listToolReliability(limit: Int = 200): List<com.rose.os.core.memory.ToolReliabilityStats> {
+        val out = mutableListOf<com.rose.os.core.memory.ToolReliabilityStats>()
+        readableDatabase.rawQuery(
+            "SELECT key,sample_count,alpha,beta,avg_latency_ms,avg_tokens_est,last_updated_ms FROM tool_reliability ORDER BY sample_count DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.memory.ToolReliabilityStats(
+                        key = c.getString(0),
+                        sampleCount = c.getInt(1),
+                        alpha = c.getDouble(2),
+                        beta = c.getDouble(3),
+                        avgLatencyMs = c.getDouble(4),
+                        avgTokensEst = c.getDouble(5),
+                        lastUpdatedMs = c.getLong(6)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun pruneV5Tables() {
+        val db = writableDatabase
+        db.execSQL("DELETE FROM ui_nodes WHERE node_hash NOT IN (SELECT node_hash FROM ui_nodes ORDER BY last_seen_ms DESC LIMIT 500)")
+        db.execSQL("DELETE FROM ui_edges WHERE edge_id NOT IN (SELECT edge_id FROM ui_edges ORDER BY last_used_ms DESC LIMIT 1500)")
+        db.execSQL("DELETE FROM compiled_skills WHERE skill_id NOT IN (SELECT skill_id FROM compiled_skills ORDER BY created_at_ms DESC LIMIT 150)")
+        db.execSQL("DELETE FROM episodes WHERE episode_id NOT IN (SELECT episode_id FROM episodes ORDER BY created_at_ms DESC LIMIT 1000)")
+        db.execSQL("DELETE FROM tool_reliability WHERE key NOT IN (SELECT key FROM tool_reliability ORDER BY last_updated_ms DESC LIMIT 500)")
+        db.execSQL("DELETE FROM eval_cases WHERE case_id NOT IN (SELECT case_id FROM eval_cases ORDER BY is_frozen DESC, created_at_ms DESC LIMIT 200)")
+        db.execSQL("DELETE FROM eval_runs WHERE run_id NOT IN (SELECT run_id FROM eval_runs ORDER BY created_at_ms DESC LIMIT 300)")
+        db.execSQL("DELETE FROM prompt_variants WHERE variant_id NOT IN (SELECT variant_id FROM prompt_variants ORDER BY pareto_active DESC, created_at_ms DESC LIMIT 200)")
+        db.execSQL("DELETE FROM dream_insights WHERE insight_id NOT IN (SELECT insight_id FROM dream_insights ORDER BY created_at_ms DESC LIMIT 200)")
+        db.execSQL("DELETE FROM evolution_proposals WHERE proposal_id NOT IN (SELECT proposal_id FROM evolution_proposals ORDER BY created_at_ms DESC LIMIT 200)")
+    }
+
     companion object {
         private const val DB_NAME = "rose_os.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
     }
 }

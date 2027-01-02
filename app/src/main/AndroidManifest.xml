@@ -23,6 +23,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Termux RUN_COMMAND bridge (optional, only used when Termux is installed) -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
@@ -141,6 +142,11 @@
         <!-- Private Termux RUN_COMMAND result receiver (invoked only via explicit PendingIntent) -->
         <receiver
             android:name=".platform.termux.TermuxResultReceiver"
+            android:exported="false" />
+
+        <!-- Private OTA PackageInstaller status receiver -->
+        <receiver
+            android:name=".platform.update.OtaInstallStatusReceiver"
             android:exported="false" />
     </application>
 </manifest>

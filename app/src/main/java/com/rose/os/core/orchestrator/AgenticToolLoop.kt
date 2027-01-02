@@ -6,6 +6,7 @@ import com.rose.os.core.agents.DepartmentSpec
 import com.rose.os.core.agents.RoseEcosystemRegistry
 import com.rose.os.core.ai.AiRouter
 import com.rose.os.core.ai.ChatMessage
+import com.rose.os.core.ai.ModelRegistry
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
@@ -43,7 +44,9 @@ data class AgenticLoopResult(
     val planSteps: List<String>,
     val lastAudit: UltronAuditResult,
     val usedProvider: String? = null,
-    val roundsExecuted: Int = 0
+    val roundsExecuted: Int = 0,
+    val totalTokens: Int = 0,
+    val usedModel: String? = null
 )
 
 private sealed interface ParsedLoopAction {
@@ -58,7 +61,10 @@ class AgenticToolLoop(
     private val registry: RoseEcosystemRegistry,
     private val ultronVerifier: UltronVerifier = UltronVerifier(),
     private val maxRounds: Int = 4,
-    private val toolGuard: (String) -> String? = { null }
+    private val toolGuard: (String) -> String? = { null },
+    private val modelRegistry: ModelRegistry? = null,
+    private val taskId: String? = null,
+    private val specialistAgentId: String = "planner"
 ) {
     suspend fun run(
         userPrompt: String,
@@ -81,6 +87,8 @@ class AgenticToolLoop(
             summary = "ULTRON Verified: reasoning completed."
         )
         var usedProvider: String? = null
+        var totalTokensUsed = 0
+        var lastUsedModel: String? = null
 
         val protocolPrompt = buildString {
             append(systemPrompt)
@@ -168,8 +176,19 @@ class AgenticToolLoop(
                 fromNodeId = CoreAgentId.ROSE.nodeId
             )
 
-            val aiRes = aiRouter.complete(transcript, systemPrompt = protocolPrompt)
+            val aiRes = if (modelRegistry != null) {
+                modelRegistry.completeForAgent(
+                    agentId = specialistAgentId,
+                    messages = transcript,
+                    systemPrompt = protocolPrompt,
+                    taskId = taskId
+                )
+            } else {
+                aiRouter.complete(transcript, systemPrompt = protocolPrompt)
+            }
             usedProvider = aiRes.providerId
+            totalTokensUsed += aiRes.totalTokens
+            lastUsedModel = aiRes.actualModel ?: aiRes.model
             if (!aiRes.success) {
                 onProgress(
                     TaskRunStep(
@@ -186,7 +205,9 @@ class AgenticToolLoop(
                     planSteps = planSteps,
                     lastAudit = UltronAuditResult(false, 0.2f, listOf(aiRes.error ?: "AI failed"), "AI unavailable"),
                     usedProvider = usedProvider,
-                    roundsExecuted = roundsDone
+                    roundsExecuted = roundsDone,
+                    totalTokens = totalTokensUsed,
+                    usedModel = lastUsedModel
                 )
             }
 
@@ -209,7 +230,9 @@ class AgenticToolLoop(
                         planSteps = planSteps,
                         lastAudit = lastAudit,
                         usedProvider = usedProvider,
-                        roundsExecuted = roundsDone
+                        roundsExecuted = roundsDone,
+                        totalTokens = totalTokensUsed,
+                        usedModel = lastUsedModel
                     )
                 }
 
@@ -222,7 +245,9 @@ class AgenticToolLoop(
                         planSteps = planSteps,
                         lastAudit = lastAudit,
                         usedProvider = usedProvider,
-                        roundsExecuted = roundsDone
+                        roundsExecuted = roundsDone,
+                        totalTokens = totalTokensUsed,
+                        usedModel = lastUsedModel
                     )
                 }
 

@@ -648,8 +648,10 @@ class RoseOrchestrator(
                     "APP_NOT_FOUND" -> "Inspect installed launcher labels via fuzzy match or ask user for the exact app name."
                     else -> "Investigate root cause and test an alternative tool or API."
                 }
-                selfImprovement.recordFailure(prompt, outcome.error ?: outcome.outputSummary, fallbackHint)
-                planSteps.add("Recorded lesson for self-improvement: $fallbackHint")
+                if (permissionPolicy.isAllowed(speaker, RoseCapability.SYSTEM_FILES)) {
+                    selfImprovement.recordFailure(prompt, outcome.error ?: outcome.outputSummary, fallbackHint)
+                    planSteps.add("Recorded lesson for self-improvement: $fallbackHint")
+                }
                 reply = com.rose.os.core.communication.RoseResponseComposer.composeToolReply(
                     toolName = outcome.toolName,
                     outputSummary = outcome.outputSummary,
@@ -804,11 +806,13 @@ class RoseOrchestrator(
                         if (canReadPrivateContext) appendHistory(prompt, loopResult.replyText)
                         RoseResponseComposer.composeUserReply(loopResult.replyText)
                     } else {
-                        selfImprovement.recordFailure(
-                            prompt,
-                            loopResult.lastAudit.findings.firstOrNull() ?: "Loop failed",
-                            "Open Studio → AI Brain, paste a free cloud API key, and tap Smart Connect."
-                        )
+                        if (canReadPrivateContext) {
+                            selfImprovement.recordFailure(
+                                prompt,
+                                loopResult.lastAudit.findings.firstOrNull() ?: "Loop failed",
+                                "Open Studio → AI Brain, paste a free cloud API key, and tap Smart Connect."
+                            )
+                        }
                         RoseResponseComposer.composeUserReply(loopResult.replyText)
                     }
                 }
@@ -861,11 +865,13 @@ class RoseOrchestrator(
                     if (canReadPrivateContext) appendHistory(prompt, loopResult.replyText)
                     RoseResponseComposer.composeUserReply(loopResult.replyText)
                 } else {
-                    selfImprovement.recordFailure(
-                        prompt,
-                        loopResult.lastAudit.findings.firstOrNull() ?: "Loop failed",
-                        "Open Studio → AI Brain, paste a free cloud API key, and tap Smart Connect."
-                    )
+                    if (canReadPrivateContext) {
+                        selfImprovement.recordFailure(
+                            prompt,
+                            loopResult.lastAudit.findings.firstOrNull() ?: "Loop failed",
+                            "Open Studio → AI Brain, paste a free cloud API key, and tap Smart Connect."
+                        )
+                    }
                     RoseResponseComposer.composeUserReply(loopResult.replyText)
                 }
             } else {
@@ -924,11 +930,13 @@ class RoseOrchestrator(
                             detail = aiResult.error.orEmpty()
                         )
                     )
-                    selfImprovement.recordFailure(
-                        prompt,
-                        aiResult.error ?: "AI unavailable",
-                        "Open Studio → AI Brain, paste a free OpenRouter/Gemini/Groq/NVIDIA key, and tap Smart Connect."
-                    )
+                    if (canReadPrivateContext) {
+                        selfImprovement.recordFailure(
+                            prompt,
+                            aiResult.error ?: "AI unavailable",
+                            "Open Studio → AI Brain, paste a free OpenRouter/Gemini/Groq/NVIDIA key, and tap Smart Connect."
+                        )
+                    }
                     aiResult.text
                 }
             }

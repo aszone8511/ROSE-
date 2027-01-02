@@ -83,6 +83,14 @@ class RoseApplication : Application() {
         private set
     lateinit var mcpClient: McpJsonRpcClient
         private set
+    lateinit var episodeRepo: com.rose.os.core.memory.EpisodeRepository
+        private set
+    lateinit var banditRouter: com.rose.os.core.ai.BanditModelRouter
+        private set
+    lateinit var releaseUpdateChecker: com.rose.os.core.update.ReleaseUpdateChecker
+        private set
+    lateinit var otaInstaller: com.rose.os.platform.update.OtaInstaller
+        private set
 
     val transport = UrlConnectionTransport()
 
@@ -143,6 +151,30 @@ class RoseApplication : Application() {
         githubClient = GitHubRepoClient(transport)
         mcpClient = McpJsonRpcClient(transport)
 
+        episodeRepo = object : com.rose.os.core.memory.EpisodeRepository {
+            override fun recordEpisode(episode: com.rose.os.core.memory.EpisodeRecord) {
+                runCatching { db.recordEpisode(episode) }
+            }
+            override fun listEpisodes(limit: Int, includeGuest: Boolean) =
+                runCatching { db.listEpisodes(limit, includeGuest) }.getOrDefault(emptyList())
+            override fun deleteGuestEpisodes(): Int =
+                runCatching { db.deleteGuestEpisodes() }.getOrDefault(0)
+            override fun getReliability(key: String) =
+                runCatching { db.getToolReliability(key) }.getOrNull()
+            override fun updateReliability(key: String, success: Boolean, latencyMs: Long, tokensEst: Int) {
+                runCatching { db.updateToolReliability(key, success, latencyMs, tokensEst) }
+            }
+            override fun listReliability(limit: Int) =
+                runCatching { db.listToolReliability(limit) }.getOrDefault(emptyList())
+        }
+        banditRouter = com.rose.os.core.ai.BanditModelRouter(episodeRepo)
+        releaseUpdateChecker = com.rose.os.core.update.ReleaseUpdateChecker(
+            transport = transport,
+            optionalTokenProvider = { vault.getSecret("github_evolution_pat") }
+        )
+        otaInstaller = com.rose.os.platform.update.OtaInstaller(this)
+        _isGuestLocked.value = vault.getString(KEY_GUEST_LOCKED, "false") == "true"
+
         modelRegistry = ModelRegistry(
             transport = transport,
             secretResolver = { ref -> vault.getSecret(ref.alias) },
@@ -151,7 +183,15 @@ class RoseApplication : Application() {
                     runCatching { db.recordModelRoutingLog(ev) }
                 }
             }
-        )
+        ).apply {
+            banditRouter = this@RoseApplication.banditRouter
+            onAccountRateLimited = { accountId, untilMs ->
+                vault.putString("account_429_until_$accountId", untilMs.toString())
+            }
+            accountCooldownProvider = { accountId ->
+                vault.getString("account_429_until_$accountId", "0").toLongOrNull() ?: 0L
+            }
+        }
 
         if (db.listUsers().isEmpty()) {
             db.upsertUser(
@@ -221,7 +261,8 @@ class RoseApplication : Application() {
                 lastHealthStatus = if (cfg.apiKey.isNotBlank()) {
                     existingById[cfg.id]?.lastHealthStatus?.takeUnless { it == "UNTESTED" } ?: "KEY_SAVED"
                 } else "NO_KEY",
-                lastCheckedMs = existingById[cfg.id]?.lastCheckedMs ?: 0L
+                lastCheckedMs = existingById[cfg.id]?.lastCheckedMs ?: 0L,
+                hasApiKey = cfg.apiKey.isNotBlank()
             )
         }
         modelRegistry.replaceAccounts(accounts)
@@ -283,6 +324,7 @@ class RoseApplication : Application() {
 
     fun enterGuestLockSession() {
         _isGuestLocked.value = true
+        vault.putString(KEY_GUEST_LOCKED, "true")
         appScope.launch(Dispatchers.IO) {
             db.logSecurityEvent("GUEST_SESSION_LOCKED", "Switched active session to restricted LIMITED_GUEST")
         }
@@ -290,8 +332,10 @@ class RoseApplication : Application() {
 
     fun unlockOwnerSession() {
         _isGuestLocked.value = false
+        vault.putString(KEY_GUEST_LOCKED, "false")
         appScope.launch(Dispatchers.IO) {
             runCatching { db.deleteGuestChatMessages() }
+            runCatching { db.deleteGuestEpisodes() }
         }
     }
 
@@ -537,5 +581,9 @@ class RoseApplication : Application() {
     override fun onTerminate() {
         voiceEngine.release()
         super.onTerminate()
+    }
+
+    companion object {
+        const val KEY_GUEST_LOCKED = "is_guest_locked"
     }
 }

@@ -33,12 +33,20 @@ data class ChatMessage(
 
 data class HttpResponse(
     val code: Int,
-    val body: String
-)
+    val body: String,
+    val headers: Map<String, String> = emptyMap()
+) {
+    fun header(name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+}
 
 interface HttpTransport {
     suspend fun get(url: String, headers: Map<String, String> = emptyMap()): HttpResponse
     suspend fun postJson(url: String, headers: Map<String, String> = emptyMap(), body: String): HttpResponse
+    suspend fun putJson(url: String, headers: Map<String, String> = emptyMap(), body: String): HttpResponse =
+        HttpResponse(405, """{"error":{"message":"PUT not supported by transport"}}""")
+    suspend fun patchJson(url: String, headers: Map<String, String> = emptyMap(), body: String): HttpResponse =
+        HttpResponse(405, """{"error":{"message":"PATCH not supported by transport"}}""")
 }
 
 class UrlConnectionTransport(
@@ -48,47 +56,58 @@ class UrlConnectionTransport(
     private val userAgent: String = DEFAULT_USER_AGENT
 ) : HttpTransport {
     override suspend fun get(url: String, headers: Map<String, String>): HttpResponse =
-        withContext(Dispatchers.IO) {
-            val conn = (URL(url).openConnection() as HttpURLConnection)
-            try {
-                conn.requestMethod = "GET"
-                conn.connectTimeout = connectTimeoutMs
-                conn.readTimeout = readTimeoutMs
-                conn.instanceFollowRedirects = false
-                conn.setRequestProperty("User-Agent", userAgent)
-                conn.setRequestProperty("Accept", "application/json")
-                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                readResponse(conn)
-            } catch (e: Exception) {
-                HttpResponse(0, """{"error":{"message":"${escapeJson(e.message ?: "Network error")}"}}""")
-            } finally {
-                conn.disconnect()
-            }
-        }
+        executeRequest(method = "GET", url = url, headers = headers, body = null)
 
     override suspend fun postJson(url: String, headers: Map<String, String>, body: String): HttpResponse =
-        withContext(Dispatchers.IO) {
-            val conn = (URL(url).openConnection() as HttpURLConnection)
-            try {
-                conn.requestMethod = "POST"
-                conn.connectTimeout = connectTimeoutMs
-                conn.readTimeout = readTimeoutMs
-                conn.instanceFollowRedirects = false
+        executeRequest(method = "POST", url = url, headers = headers, body = body)
+
+    override suspend fun putJson(url: String, headers: Map<String, String>, body: String): HttpResponse =
+        executeRequest(method = "PUT", url = url, headers = headers, body = body)
+
+    override suspend fun patchJson(url: String, headers: Map<String, String>, body: String): HttpResponse =
+        executeRequest(method = "PATCH", url = url, headers = headers, body = body)
+
+    private suspend fun executeRequest(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: String?
+    ): HttpResponse = withContext(Dispatchers.IO) {
+        val conn = (URL(url).openConnection() as HttpURLConnection)
+        try {
+            // HttpURLConnection rejects "PATCH" on older JDKs; tunnel cleanly via X-HTTP-Method-Override if needed.
+            if (method == "PATCH") {
+                try {
+                    conn.requestMethod = "PATCH"
+                } catch (_: Exception) {
+                    conn.requestMethod = "POST"
+                    conn.setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                }
+            } else {
+                conn.requestMethod = method
+            }
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", userAgent)
+            conn.setRequestProperty("Accept", "application/json")
+            if (body != null) {
                 conn.doOutput = true
-                conn.setRequestProperty("User-Agent", userAgent)
-                conn.setRequestProperty("Accept", "application/json")
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            }
+            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            if (body != null) {
                 conn.outputStream.use { os ->
                     os.write(body.toByteArray(Charsets.UTF_8))
                 }
-                readResponse(conn)
-            } catch (e: Exception) {
-                HttpResponse(0, """{"error":{"message":"${escapeJson(e.message ?: "Network error")}"}}""")
-            } finally {
-                conn.disconnect()
             }
+            readResponse(conn)
+        } catch (e: Exception) {
+            HttpResponse(0, """{"error":{"message":"${escapeJson(e.message ?: "Network error")}"}}""")
+        } finally {
+            conn.disconnect()
         }
+    }
 
     private fun readResponse(conn: HttpURLConnection): HttpResponse {
         val code = conn.responseCode
@@ -109,14 +128,21 @@ class UrlConnectionTransport(
         } else {
             ""
         }
-        return HttpResponse(code, text)
+        val respHeaders = buildMap {
+            conn.headerFields?.forEach { (k, values) ->
+                if (k != null && !values.isNullOrEmpty()) {
+                    put(k.lowercase(), values.last())
+                }
+            }
+        }
+        return HttpResponse(code, text, respHeaders)
     }
 
     private fun escapeJson(value: String): String =
         value.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ")
 
     companion object {
-        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/9.0"
+        const val DEFAULT_USER_AGENT = "ROSE-OS-Android/10.0"
     }
 }
 
@@ -130,7 +156,12 @@ data class AiCompletionResult(
     val latencyMs: Long = 0L,
     val fallbackUsed: Boolean = false,
     val primaryModel: String? = null,
-    val fallbackReason: String? = null
+    val fallbackReason: String? = null,
+    val actualModel: String? = null,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val totalTokens: Int = 0,
+    val retryAfterSeconds: Long = 0L
 )
 
 data class AutoConnectResult(
@@ -326,6 +357,7 @@ class AiRouter(
         val errors = mutableListOf<String>()
         var firstFailureReason: String? = null
         var lastHttpCode = 0
+        var lastRetryAfterSeconds = 0L
         for ((pIdx, provider) in eligible.withIndex()) {
             val modelCandidates = (listOf(provider.model) + provider.fallbackModels)
                 .map { AiSanitizer.cleanModelId(it) }
@@ -347,6 +379,7 @@ class AiRouter(
                     )
                 }
                 lastHttpCode = response.httpCode
+                if (response.retryAfterSeconds > lastRetryAfterSeconds) lastRetryAfterSeconds = response.retryAfterSeconds
                 val errText = "${provider.displayName} [$modelId]: ${response.error}"
                 if (firstFailureReason == null) firstFailureReason = response.error
                 errors.add(errText)
@@ -361,7 +394,8 @@ class AiRouter(
             error = "ALL_PROVIDERS_FAILED",
             httpCode = lastHttpCode,
             primaryModel = primaryLabel,
-            fallbackReason = firstFailureReason
+            fallbackReason = firstFailureReason,
+            retryAfterSeconds = lastRetryAfterSeconds
         )
     }
 
@@ -739,7 +773,8 @@ class AiRouter(
                 model = provider.model,
                 error = AiSanitizer.diagnoseHttpError(res.code, res.body),
                 httpCode = res.code,
-                latencyMs = latency
+                latencyMs = latency,
+                retryAfterSeconds = if (res.code == 429) parseRetryAfterSeconds(res.header("retry-after")) else 0L
             )
         }
         return try {
@@ -748,6 +783,11 @@ class AiRouter(
                 val msg = AiSanitizer.extractErrorMessage(res.body)
                 return AiCompletionResult(false, "", provider.id, provider.model, "Provider error: $msg", res.code, latency)
             }
+            val actualModel = json.optString("model").takeIf { it.isNotBlank() } ?: provider.model
+            val usage = json.optJSONObject("usage")
+            val promptTokens = usage?.optInt("prompt_tokens", 0) ?: 0
+            val completionTokens = usage?.optInt("completion_tokens", 0) ?: 0
+            val totalTokens = usage?.optInt("total_tokens", promptTokens + completionTokens) ?: (promptTokens + completionTokens)
             val msgObj = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
             val contentAny = msgObj.opt("content")
             val parsedText = when {
@@ -760,13 +800,29 @@ class AiRouter(
             }.trim()
 
             if (parsedText.isBlank()) {
-                AiCompletionResult(false, "", provider.id, provider.model, "Model returned an empty message.", res.code, latency)
+                AiCompletionResult(false, "", provider.id, provider.model, "Model returned an empty message.", res.code, latency, actualModel = actualModel)
             } else {
-                AiCompletionResult(true, parsedText, provider.id, provider.model, httpCode = res.code, latencyMs = latency)
+                AiCompletionResult(
+                    success = true,
+                    text = parsedText,
+                    providerId = provider.id,
+                    model = provider.model,
+                    httpCode = res.code,
+                    latencyMs = latency,
+                    actualModel = actualModel,
+                    promptTokens = promptTokens,
+                    completionTokens = completionTokens,
+                    totalTokens = totalTokens
+                )
             }
         } catch (e: Exception) {
             AiCompletionResult(false, "", provider.id, provider.model, "Unexpected JSON reply: ${e.message}", res.code, latency)
         }
+    }
+
+    private fun parseRetryAfterSeconds(raw: String?): Long {
+        if (raw.isNullOrBlank()) return 0L
+        return raw.trim().toLongOrNull()?.coerceIn(1L, 86_400L) ?: 0L
     }
 
     private suspend fun callGemini(
@@ -835,11 +891,17 @@ class AiRouter(
                 model = cleanModel,
                 error = AiSanitizer.diagnoseHttpError(res.code, res.body),
                 httpCode = res.code,
-                latencyMs = latency
+                latencyMs = latency,
+                retryAfterSeconds = if (res.code == 429) parseRetryAfterSeconds(res.header("retry-after")) else 0L
             )
         }
         return try {
             val json = JSONObject(res.body)
+            val usage = json.optJSONObject("usageMetadata")
+            val promptTokens = usage?.optInt("promptTokenCount", 0) ?: 0
+            val completionTokens = usage?.optInt("candidatesTokenCount", 0) ?: 0
+            val totalTokens = usage?.optInt("totalTokenCount", promptTokens + completionTokens) ?: (promptTokens + completionTokens)
+            val actualModel = json.optString("modelVersion").takeIf { it.isNotBlank() } ?: cleanModel
             val candidates = json.optJSONArray("candidates")
                 ?: return AiCompletionResult(false, "", provider.id, cleanModel, "Gemini returned no candidates (possibly safety-blocked).", res.code, latency)
             val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
@@ -852,9 +914,20 @@ class AiRouter(
             }
             val finalReply = textParts.joinToString("\n").trim()
             if (finalReply.isBlank()) {
-                AiCompletionResult(false, "", provider.id, cleanModel, "Gemini returned blank text.", res.code, latency)
+                AiCompletionResult(false, "", provider.id, cleanModel, "Gemini returned blank text.", res.code, latency, actualModel = actualModel)
             } else {
-                AiCompletionResult(true, finalReply, provider.id, cleanModel, httpCode = res.code, latencyMs = latency)
+                AiCompletionResult(
+                    success = true,
+                    text = finalReply,
+                    providerId = provider.id,
+                    model = cleanModel,
+                    httpCode = res.code,
+                    latencyMs = latency,
+                    actualModel = actualModel,
+                    promptTokens = promptTokens,
+                    completionTokens = completionTokens,
+                    totalTokens = totalTokens
+                )
             }
         } catch (e: Exception) {
             AiCompletionResult(false, "", provider.id, cleanModel, "Unexpected Gemini reply: ${e.message}", res.code, latency)

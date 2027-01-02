@@ -35,7 +35,8 @@ data class ProviderAccount(
     val isFreeTier: Boolean = true,
     val discoveredModels: List<String> = emptyList(),
     val lastHealthStatus: String = "UNTESTED",
-    val lastCheckedMs: Long = 0L
+    val lastCheckedMs: Long = 0L,
+    val hasApiKey: Boolean = true
 )
 
 data class ModelTarget(
@@ -83,7 +84,9 @@ data class ModelRoutingEvent(
     val fallbackReason: String? = null,
     val httpCode: Int = 0,
     val latencyMs: Long = 0L,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val actualModel: String = "",
+    val totalTokens: Int = 0
 )
 
 data class SpecialistModelSpec(
@@ -118,6 +121,18 @@ class ModelRegistry(
 
     @Volatile
     var globalDefaultAccountId: String? = null
+
+    @Volatile
+    var banditRouter: BanditModelRouter? = null
+
+    @Volatile
+    var onAccountRateLimited: ((accountId: String, cooldownUntilMs: Long) -> Unit)? = null
+
+    @Volatile
+    var accountCooldownProvider: ((accountId: String) -> Long)? = null
+
+    @Volatile
+    var nowMsProvider: () -> Long = { System.currentTimeMillis() }
 
     init {
         defaultSpecialists().forEach { spec ->
@@ -230,7 +245,7 @@ class ModelRegistry(
 
         if (cfg.allowGlobalFallback) {
             val allAccts = listAccounts()
-                .filter { it.enabled && secretResolver(it.apiKeyRef).isNotBlank() }
+                .filter { it.enabled && it.hasApiKey }
                 .sortedWith(
                     compareByDescending<ProviderAccount> { it.accountId == globalDefaultAccountId }
                         .thenByDescending { ModelCapability.VISION in effectiveCaps && it.type == AiProviderType.GEMINI_REST }
@@ -245,7 +260,8 @@ class ModelRegistry(
                 addCandidate(acct, preferredModel)
             }
         }
-        return result
+        val taskClass = com.rose.os.core.memory.TaskClass.fromAgentId(agentId)
+        return banditRouter?.rankFallbacks(taskClass, result) ?: result
     }
 
     /**
@@ -258,11 +274,14 @@ class ModelRegistry(
         systemPrompt: String? = null,
         taskId: String? = null,
         requiredCaps: Set<ModelCapability> = emptySet(),
-        defaultModelByAccount: Map<String, String> = emptyMap()
+        defaultModelByAccount: Map<String, String> = emptyMap(),
+        attemptBudgetCounter: (() -> Boolean)? = null
     ): AiCompletionResult {
         val cfg = getAgentConfig(agentId)
+        val taskClass = com.rose.os.core.memory.TaskClass.fromAgentId(agentId)
+        val now = nowMsProvider()
         val candidates = resolveCandidates(agentId, requiredCaps, defaultModelByAccount)
-            .filter { (acct, _) -> secretResolver(acct.apiKeyRef).isNotBlank() }
+            .filter { (acct, _) -> acct.hasApiKey && secretResolver(acct.apiKeyRef).isNotBlank() }
 
         if (candidates.isEmpty()) {
             return AiCompletionResult(
@@ -284,13 +303,25 @@ class ModelRegistry(
         val primaryLabel = (cfg.primaryTarget?.label) ?: "${candidates.first().first.accountId}:${candidates.first().second}"
         val failedAuthAccounts = mutableSetOf<String>()
         var firstFailureReason: String? = null
+        var budgetExhausted = false
         val errors = mutableListOf<String>()
 
         for ((idx, pair) in candidates.withIndex()) {
             val (acct, modelId) = pair
             if (acct.accountId in failedAuthAccounts) continue
+            val cooldownUntil = accountCooldownProvider?.invoke(acct.accountId) ?: 0L
+            if (cooldownUntil > now) {
+                errors.add("${acct.displayName} [$modelId]: skipped (rate-limit cooldown)")
+                if (firstFailureReason == null) firstFailureReason = "RATE_LIMIT_COOLDOWN"
+                continue
+            }
             val apiKey = AiSanitizer.cleanApiKey(secretResolver(acct.apiKeyRef))
             if (apiKey.isBlank()) continue
+
+            if (attemptBudgetCounter != null && !attemptBudgetCounter()) {
+                budgetExhausted = true
+                break
+            }
 
             val tempConfig = AiProviderConfig(
                 id = acct.accountId,
@@ -310,19 +341,25 @@ class ModelRegistry(
                 temperature = cfg.temperature,
                 maxOutputTokens = cfg.maxOutputTokens
             )
-            // Single transient retry on overload/timeout if configured
+            // Single transient retry on overload/timeout if configured & within HTTP budget
             if (!res.success && cfg.timeoutPolicy.maxRetries > 0 && res.httpCode in setOf(0, 502, 503, 504)) {
-                res = AiRouter(listOf(tempConfig), transport).complete(
-                    messages = boundedMessages,
-                    systemPrompt = effectiveSys,
-                    temperature = cfg.temperature,
-                    maxOutputTokens = cfg.maxOutputTokens
-                )
+                if (attemptBudgetCounter == null || attemptBudgetCounter()) {
+                    res = AiRouter(listOf(tempConfig), transport).complete(
+                        messages = boundedMessages,
+                        systemPrompt = effectiveSys,
+                        temperature = cfg.temperature,
+                        maxOutputTokens = cfg.maxOutputTokens
+                    )
+                } else {
+                    budgetExhausted = true
+                }
             }
 
             if (res.success) {
                 val usedLabel = "${acct.accountId}:$modelId"
                 val isFallback = usedLabel != primaryLabel
+                val actualUsed = res.actualModel?.ifBlank { modelId } ?: modelId
+                banditRouter?.recordOutcome(acct.accountId, modelId, taskClass, true, res.latencyMs, res.totalTokens)
                 recordEvent(
                     ModelRoutingEvent(
                         taskId = taskId,
@@ -332,7 +369,9 @@ class ModelRegistry(
                         isFallback = isFallback,
                         fallbackReason = if (isFallback) firstFailureReason else null,
                         httpCode = res.httpCode,
-                        latencyMs = res.latencyMs
+                        latencyMs = res.latencyMs,
+                        actualModel = actualUsed,
+                        totalTokens = res.totalTokens
                     )
                 )
                 return res.copy(
@@ -342,14 +381,21 @@ class ModelRegistry(
                 )
             }
 
+            banditRouter?.recordOutcome(acct.accountId, modelId, taskClass, false, res.latencyMs, res.totalTokens)
+            if (res.httpCode == 429) {
+                val waitSec = if (res.retryAfterSeconds > 0L) res.retryAfterSeconds else 3600L
+                onAccountRateLimited?.invoke(acct.accountId, nowMsProvider() + (waitSec * 1000L))
+            }
             if (firstFailureReason == null) firstFailureReason = res.error ?: "HTTP ${res.httpCode}"
             errors.add("${acct.displayName} [$modelId]: ${res.error}")
             if (res.httpCode == 401 || res.httpCode == 403) {
                 failedAuthAccounts.add(acct.accountId)
             }
+            if (budgetExhausted) break
         }
 
         val lastLabel = "${candidates.last().first.accountId}:${candidates.last().second}"
+        val finalErr = if (budgetExhausted) "HTTP_BUDGET_EXCEEDED" else "ALL_PROVIDERS_FAILED"
         recordEvent(
             ModelRoutingEvent(
                 taskId = taskId,
@@ -357,17 +403,17 @@ class ModelRegistry(
                 primaryTarget = primaryLabel,
                 usedTarget = lastLabel,
                 isFallback = true,
-                fallbackReason = firstFailureReason ?: "ALL_PROVIDERS_FAILED",
+                fallbackReason = if (budgetExhausted) "HTTP_BUDGET_EXCEEDED" else (firstFailureReason ?: "ALL_PROVIDERS_FAILED"),
                 httpCode = 0,
                 latencyMs = 0L
             )
         )
         return AiCompletionResult(
             success = false,
-            text = "Could not connect to any configured AI model.\n\n" + errors.joinToString("\n• ", prefix = "• "),
-            error = "ALL_PROVIDERS_FAILED",
+            text = if (budgetExhausted) "Reached HTTP-attempt safety budget before completing request." else "Could not connect to any configured AI model.\n\n" + errors.joinToString("\n• ", prefix = "• "),
+            error = finalErr,
             primaryModel = primaryLabel,
-            fallbackReason = firstFailureReason
+            fallbackReason = firstFailureReason ?: finalErr
         )
     }
 
