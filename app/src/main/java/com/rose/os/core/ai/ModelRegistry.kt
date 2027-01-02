@@ -216,6 +216,9 @@ class ModelRegistry(
     fun lastEventForAgent(agentId: String): ModelRoutingEvent? =
         synchronized(lock) { routingEvents.lastOrNull { it.agentId == agentId } }
 
+    fun routingEventsForTask(taskId: String): List<ModelRoutingEvent> =
+        synchronized(lock) { routingEvents.filter { it.taskId == taskId } }
+
     /**
      * Resolves ordered candidate targets for [agentId]:
      * 1. Agent's explicit primaryTarget

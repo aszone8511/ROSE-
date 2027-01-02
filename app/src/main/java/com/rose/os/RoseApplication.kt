@@ -663,7 +663,14 @@ class RoseApplication : Application() {
             modelRegistry = modelRegistry,
             messageBus = messageBus,
             evidenceVerifier = buildEvidenceVerifier(),
-            defaultModelsProvider = { defaultModelByAccountMap() }
+            defaultModelsProvider = { defaultModelByAccountMap() },
+            episodeRepo = episodeRepo,
+            cognitiveRouter = com.rose.os.core.orchestrator.CognitiveRouter(
+                skillRepo = skillRepo,
+                episodeRepo = episodeRepo
+            ),
+            skillReplayEngine = skillReplayEngine,
+            isGuestLockedProvider = { _isGuestLocked.value }
         ).also { sharedOrchestrator = it }
     }
 

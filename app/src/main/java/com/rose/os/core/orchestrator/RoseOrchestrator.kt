@@ -11,12 +11,19 @@ import com.rose.os.core.ai.ChatMessage
 import com.rose.os.core.ai.ModelRegistry
 import com.rose.os.core.ai.SelfImprovementEngine
 import com.rose.os.core.communication.RoseResponseComposer
+import com.rose.os.core.memory.EpisodeRecord
+import com.rose.os.core.memory.EpisodeRepository
+import com.rose.os.core.memory.ErrorClass
+import com.rose.os.core.memory.RouteMode
+import com.rose.os.core.memory.TaskClass
 import com.rose.os.core.security.PermissionPolicy
 import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.UserProfile
-
+import com.rose.os.core.skills.ReplayStatus
+import com.rose.os.core.skills.SkillReplayEngine
 import com.rose.os.core.workspace.ExtractedWorkspaceFile
 import com.rose.os.core.workspace.WorkspaceFileExtractor
+import org.json.JSONObject
 
 data class RoutingDecision(
     val handler: CoreAgentId,
@@ -68,7 +75,10 @@ data class OrchestrationResult(
     val traceMessages: List<AgentMessage> = emptyList(),
     val taskPlan: TaskPlan? = null,
     val usedModelLabel: String? = null,
-    val fallbackUsed: Boolean = false
+    val fallbackUsed: Boolean = false,
+    val tokensUsed: Int = 0,
+    val routeMode: RouteMode = RouteMode.SYS2_SIMPLE,
+    val taskClass: TaskClass = TaskClass.GENERAL_CHAT
 )
 
 interface ToolExecutor {
@@ -116,7 +126,12 @@ class RoseOrchestrator(
     private val messageBus: AgentMessageBus? = null,
     private val evidenceVerifier: IndependentEvidenceVerifier = object : IndependentEvidenceVerifier {},
     private val defaultModelsProvider: () -> Map<String, String> = { emptyMap() },
-    private val enableMultiAgentDag: Boolean = true
+    private val enableMultiAgentDag: Boolean = true,
+    private val episodeRepo: EpisodeRepository? = null,
+    private val cognitiveRouter: CognitiveRouter? = null,
+    private val skillReplayEngine: SkillReplayEngine? = null,
+    private val isGuestLockedProvider: () -> Boolean = { false },
+    private val activePromptVariantProvider: (String) -> String? = { null }
 ) {
     fun seedConversationHistory(messages: List<ChatMessage>) {
         synchronized(conversationHistory) {
@@ -496,11 +511,82 @@ class RoseOrchestrator(
         onProgress: (TaskRunStep) -> Unit = {},
         onPlanCreated: (TaskPlan) -> Unit = {}
     ): OrchestrationResult {
+        val startedAtMs = System.currentTimeMillis()
+        val isGuestSession = isGuestLockedProvider() || !permissionPolicy.isAllowed(speaker, RoseCapability.SYSTEM_FILES)
         val rawDecision = classifyIntent(prompt)
+        val router = cognitiveRouter ?: CognitiveRouter()
+        val cogRoute = router.route(prompt, rawDecision, preferredCore, isGuestLocked = isGuestSession)
+        var repairedFromSys1 = false
+
         val decision = if (preferredCore != null && rawDecision.suggestedTool == null) {
             rawDecision.copy(handler = preferredCore)
         } else {
             rawDecision
+        }
+
+        // System-1 CompiledSkill replay (0 LLM tokens) — falls back cleanly to System-2 on UI drift
+        if (cogRoute.depth == CognitiveDepth.SYS1_SKILL && skillReplayEngine != null && cogRoute.skillMatch != null) {
+            val match = cogRoute.skillMatch
+            onProgress(TaskRunStep("sys1-skill", "Running skill: ${match.skill.name}", TaskStepStatus.RUNNING, "0 tokens"))
+            val replayOut = skillReplayEngine.replay(
+                skill = match.skill,
+                slotBindings = match.slotBindings,
+                speaker = speaker,
+                isGuestLocked = isGuestSession,
+                biometricApproved = strongAuthConfirmed
+            )
+            if (replayOut.status == ReplayStatus.SUCCEEDED) {
+                val reply = RoseResponseComposer.composeUserReply(replayOut.reason)
+                recordEpisodeSafe(
+                    taskId = "skill-${startedAtMs}",
+                    goal = prompt,
+                    taskClass = TaskClass.AUTOMATION,
+                    routeMode = RouteMode.SYS1_SKILL,
+                    skillId = match.skill.skillId,
+                    promptVariantId = null,
+                    agentModelMap = emptyMap(),
+                    outcomeStatus = "VERIFIED",
+                    errorClass = ErrorClass.NONE,
+                    errorDetail = "",
+                    repairedFromSys1 = false,
+                    predictedConf = cogRoute.predictedConf,
+                    verifiedScore = 1f,
+                    tokensEst = 0,
+                    latencyMs = System.currentTimeMillis() - startedAtMs,
+                    isGuest = isGuestSession
+                )
+                onProgress(TaskRunStep("sys1-skill", "✓ ${match.skill.name}", TaskStepStatus.DONE, "0 tokens"))
+                return OrchestrationResult(
+                    routedTo = CoreAgentId.FRIDAY,
+                    department = registry.departmentById("automation") ?: decision.department,
+                    activeSubAgents = emptyList(),
+                    replyText = reply,
+                    planSteps = listOf("Matched compiled skill '${match.skill.name}'", "Executed ${replayOut.executedSteps}/${replayOut.totalSteps} steps (0 LLM tokens)"),
+                    executionOutcome = ExecutionOutcome("compiled_skill:${match.skill.skillId}", true, listOf(VerificationEvidence("skill_id", match.skill.skillId)), replayOut.reason),
+                    ultronAudit = UltronAuditResult(true, 0.96f, emptyList(), "Verified compiled skill replay."),
+                    usedProvider = "system1_skill",
+                    tokensUsed = 0,
+                    routeMode = RouteMode.SYS1_SKILL,
+                    taskClass = TaskClass.AUTOMATION
+                )
+            } else if (replayOut.requiresBiometric) {
+                return OrchestrationResult(
+                    routedTo = CoreAgentId.ULTRON,
+                    department = decision.department,
+                    activeSubAgents = emptyList(),
+                    replyText = replayOut.reason,
+                    planSteps = listOf("Skill requires owner biometric confirmation"),
+                    executionOutcome = null,
+                    ultronAudit = UltronAuditResult(false, 0.5f, listOf(replayOut.reason), "Awaiting biometric confirmation"),
+                    needsConfirmation = true,
+                    pendingPrompt = prompt,
+                    routeMode = RouteMode.SYS1_SKILL,
+                    taskClass = TaskClass.AUTOMATION
+                )
+            } else if (replayOut.fallbackToSystem2) {
+                repairedFromSys1 = true
+                onProgress(TaskRunStep("sys1-skill", "Skill drifted — switching to System-2", TaskStepStatus.STEER, replayOut.reason.take(90)))
+            }
         }
 
         onProgress(
@@ -648,7 +734,7 @@ class RoseOrchestrator(
                     "APP_NOT_FOUND" -> "Inspect installed launcher labels via fuzzy match or ask user for the exact app name."
                     else -> "Investigate root cause and test an alternative tool or API."
                 }
-                if (permissionPolicy.isAllowed(speaker, RoseCapability.SYSTEM_FILES)) {
+                if (!isGuestSession && permissionPolicy.isAllowed(speaker, RoseCapability.SYSTEM_FILES)) {
                     selfImprovement.recordFailure(prompt, outcome.error ?: outcome.outputSummary, fallbackHint)
                     planSteps.add("Recorded lesson for self-improvement: $fallbackHint")
                 }
@@ -661,8 +747,13 @@ class RoseOrchestrator(
                 registry.updateAgentState(CoreAgentId.ULTRON.nodeId, AgentRuntimeState.ERROR, "Audit blocked", 0.3f)
             }
         } else {
-            val canReadPrivateContext = permissionPolicy.isAllowed(speaker, RoseCapability.SYSTEM_FILES)
-            val hints = if (canReadPrivateContext) selfImprovement.buildPromptHints() else ""
+            val canReadPrivateContext = !isGuestSession && permissionPolicy.isAllowed(speaker, RoseCapability.SYSTEM_FILES)
+            val activeVariantId = activePromptVariantProvider(cogRoute.taskClass.id)
+            // Bound legacy lessons prompt injection once prompt_variants is active (max 3 lessons, else default)
+            val hints = if (canReadPrivateContext) {
+                if (activeVariantId != null) selfImprovement.buildPromptHints(limit = 3)
+                else selfImprovement.buildPromptHints()
+            } else ""
             val memories = if (canReadPrivateContext) contextMemoryProvider.topMemories(5).filter { it.isNotBlank() } else emptyList()
             val learnedApps = if (canReadPrivateContext) contextMemoryProvider.learnedAppSummaries(5).filter { it.isNotBlank() } else emptyList()
             val activeSkills = if (canReadPrivateContext) contextMemoryProvider.activeSkillSummaries(4).filter { it.isNotBlank() } else emptyList()
@@ -690,16 +781,14 @@ class RoseOrchestrator(
 
             val usedModelLabelRef = arrayOfNulls<String>(1)
             val fallbackUsedRef = booleanArrayOf(false)
+            val tokensUsedRef = intArrayOf(0)
+            val agentModelMap = linkedMapOf<String, String>()
             val taskId = "task-${System.currentTimeMillis()}"
             var executedPlan: TaskPlan? = null
-            val lowerPrompt = prompt.lowercase()
-            val isComplexMultiStep = (lowerPrompt.contains(" and ") || lowerPrompt.contains(" then ") ||
-                (lowerPrompt.contains("compare") && (lowerPrompt.contains("save") || lowerPrompt.contains("document") || lowerPrompt.contains("organize"))) ||
-                lowerPrompt.split(Regex("\\s+")).size >= 12) &&
-                !lowerPrompt.contains("html") && !lowerPrompt.contains("landing page")
+            var errorClass: ErrorClass = ErrorClass.NONE
 
             val canUseDag = enableMultiAgentDag &&
-                isComplexMultiStep &&
+                (cogRoute.depth == CognitiveDepth.SYS2_STP_DAG || cogRoute.depth == CognitiveDepth.SYS2_CRITIQUE_REVISE) &&
                 modelRegistry != null &&
                 messageBus != null &&
                 modelRegistry.resolveCandidates("planner", defaultModelByAccount = defaultModelsProvider()).isNotEmpty()
@@ -751,11 +840,32 @@ class RoseOrchestrator(
                         findings = if (execRes.success) emptyList() else listOf(execRes.finalSummary),
                         summary = if (execRes.success) "Verified ${execRes.verifiedCount}/${execRes.plan.nodes.size} steps" else "Stopped before completion"
                     )
-                    val lastEv = modelRegistry.lastEventForAgent("planner")
-                    usedModelLabelRef[0] = lastEv?.usedTarget
+                    execRes.routingEvents.forEach { ev ->
+                        agentModelMap[ev.agentId] = ev.actualModel?.takeIf { it.isNotBlank() } ?: ev.usedTarget
+                    }
+                    tokensUsedRef[0] = execRes.totalTokens
+                    errorClass = execRes.errorClass
+                    val lastEv = execRes.routingEvents.lastOrNull() ?: modelRegistry.lastEventForAgent("planner")
+                    usedModelLabelRef[0] = lastEv?.actualModel?.takeIf { it.isNotBlank() } ?: lastEv?.usedTarget
                     usedProvider = lastEv?.usedTarget?.substringBefore(':')
-                    fallbackUsedRef[0] = messageBus.recentMessages(taskId = taskId).isNotEmpty() && lastEv?.isFallback == true
-                    val composed = RoseResponseComposer.composeUserReply(execRes.finalSummary)
+                    fallbackUsedRef[0] = execRes.routingEvents.any { it.isFallback }
+
+                    var draftSummary = execRes.finalSummary
+                    if (execRes.success && cogRoute.depth == CognitiveDepth.SYS2_CRITIQUE_REVISE) {
+                        val prVerifier = ProcessRewardVerifier(evidenceVerifier, modelRegistry)
+                        val (passedCritique, critiqueNote) = prVerifier.critiqueFinalTextIfBudgeted(
+                            taskId = taskId,
+                            goal = prompt,
+                            draftAnswer = draftSummary,
+                            allowLlmBudget = { messageBus.tryConsumeLlmBudget(taskId) },
+                            defaultModels = defaultModelsProvider()
+                        )
+                        if (!passedCritique && critiqueNote.isNotBlank()) {
+                            planSteps.add("Verifier flagged revision note: ${critiqueNote.take(120)}")
+                            draftSummary = "$draftSummary\n\n(Verification note: $critiqueNote)"
+                        }
+                    }
+                    val composed = RoseResponseComposer.composeUserReply(draftSummary)
                     if (execRes.success && canReadPrivateContext) appendHistory(prompt, composed)
                     reply = composed
                 } else {
@@ -776,7 +886,10 @@ class RoseOrchestrator(
                                     "Strong owner authentication required before running $toolName (${cap.label}). Run it directly via a confirmed command."
                                 else -> null
                             }
-                        }
+                        },
+                        modelRegistry = modelRegistry,
+                        taskId = taskId,
+                        specialistAgentId = "planner"
                     )
                     val loopResult = loop.run(
                         userPrompt = prompt,
@@ -788,9 +901,15 @@ class RoseOrchestrator(
                         onProgress = onProgress
                     )
                     usedProvider = loopResult.usedProvider
+                    usedModelLabelRef[0] = loopResult.usedModel ?: loopResult.usedProvider
+                    tokensUsedRef[0] = loopResult.totalTokens
+                    if (!loopResult.usedModel.isNullOrBlank()) agentModelMap["planner"] = loopResult.usedModel
                     planSteps.addAll(loopResult.planSteps)
                     audit = loopResult.lastAudit
                     finalOutcome = loopResult.toolOutcomes.lastOrNull()
+                    if (!loopResult.success) {
+                        errorClass = ProcessRewardVerifier.classifyError(finalOutcome?.error, loopResult.lastAudit.summary)
+                    }
                     loopResult.toolOutcomes.forEach { out ->
                         if (out.toolName == "file_write" && out.claimedSuccess) {
                             out.evidence.firstOrNull { it.kind == "file_path" }?.detail?.let { path ->
@@ -832,7 +951,10 @@ class RoseOrchestrator(
                                 "Strong owner authentication required before running $toolName (${cap.label}). Run it directly via a confirmed command."
                             else -> null
                         }
-                    }
+                    },
+                    modelRegistry = modelRegistry,
+                    taskId = taskId,
+                    specialistAgentId = "planner"
                 )
                 val loopResult = loop.run(
                     userPrompt = prompt,
@@ -844,9 +966,15 @@ class RoseOrchestrator(
                     onProgress = onProgress
                 )
                 usedProvider = loopResult.usedProvider
+                usedModelLabelRef[0] = loopResult.usedModel ?: loopResult.usedProvider
+                tokensUsedRef[0] = loopResult.totalTokens
+                if (!loopResult.usedModel.isNullOrBlank()) agentModelMap["planner"] = loopResult.usedModel
                 planSteps.addAll(loopResult.planSteps)
                 audit = loopResult.lastAudit
                 finalOutcome = loopResult.toolOutcomes.lastOrNull()
+                if (!loopResult.success) {
+                    errorClass = ProcessRewardVerifier.classifyError(finalOutcome?.error, loopResult.lastAudit.summary)
+                }
 
                 // Collect files written explicitly via tool calls
                 loopResult.toolOutcomes.forEach { out ->
@@ -906,7 +1034,12 @@ class RoseOrchestrator(
                     aiRouter.complete(messages, systemPrompt = sysPrompt)
                 }
                 usedProvider = aiResult.providerId
-                usedModelLabelRef[0] = aiResult.model?.let { "${aiResult.providerId ?: "cloud"}:$it" } ?: aiResult.providerId
+                val modelLabel = aiResult.actualModel?.takeIf { it.isNotBlank() }
+                    ?: aiResult.model?.let { "${aiResult.providerId ?: "cloud"}:$it" }
+                    ?: aiResult.providerId
+                usedModelLabelRef[0] = modelLabel
+                if (!modelLabel.isNullOrBlank()) agentModelMap[specialistId] = modelLabel
+                tokensUsedRef[0] = aiResult.totalTokens
                 fallbackUsedRef[0] = aiResult.fallbackUsed
                 reply = if (aiResult.success) {
                     if (canReadPrivateContext) appendHistory(prompt, aiResult.text)
@@ -916,11 +1049,12 @@ class RoseOrchestrator(
                             id = "llm-reply",
                             label = "Reply ready (${aiResult.latencyMs}ms)",
                             status = TaskStepStatus.DONE,
-                            detail = aiResult.model ?: aiResult.providerId.orEmpty()
+                            detail = aiResult.actualModel ?: aiResult.model ?: aiResult.providerId.orEmpty()
                         )
                     )
                     RoseResponseComposer.composeUserReply(aiResult.text)
                 } else {
+                    errorClass = ProcessRewardVerifier.classifyError(aiResult.error, aiResult.text)
                     planSteps.add("AI provider unavailable: ${aiResult.error}")
                     onProgress(
                         TaskRunStep(
@@ -1002,6 +1136,26 @@ class RoseOrchestrator(
                 fromNodeId = CoreAgentId.ULTRON.nodeId
             )
 
+            val effectiveRouteMode = if (executedPlan != null) RouteMode.SYS2_DAG else cogRoute.routeMode
+            recordEpisodeSafe(
+                taskId = taskId,
+                goal = prompt,
+                taskClass = cogRoute.taskClass,
+                routeMode = effectiveRouteMode,
+                skillId = null,
+                promptVariantId = activeVariantId,
+                agentModelMap = agentModelMap,
+                outcomeStatus = if (audit.approved) "VERIFIED" else "FAILED",
+                errorClass = if (audit.approved) ErrorClass.NONE else errorClass,
+                errorDetail = if (audit.approved) "" else audit.findings.joinToString("; "),
+                repairedFromSys1 = repairedFromSys1,
+                predictedConf = cogRoute.predictedConf,
+                verifiedScore = if (audit.approved) 1f else 0f,
+                tokensEst = tokensUsedRef[0],
+                latencyMs = System.currentTimeMillis() - startedAtMs,
+                isGuest = isGuestSession
+            )
+
             return OrchestrationResult(
                 routedTo = decision.handler,
                 department = decision.department,
@@ -1016,7 +1170,10 @@ class RoseOrchestrator(
                 traceMessages = messageBus?.recentMessages(limit = 40, taskId = taskId).orEmpty(),
                 taskPlan = executedPlan,
                 usedModelLabel = usedModelLabelRef[0],
-                fallbackUsed = fallbackUsedRef[0]
+                fallbackUsed = fallbackUsedRef[0],
+                tokensUsed = tokensUsedRef[0],
+                routeMode = effectiveRouteMode,
+                taskClass = cogRoute.taskClass
             )
         }
 
@@ -1037,6 +1194,26 @@ class RoseOrchestrator(
             fromNodeId = CoreAgentId.ULTRON.nodeId
         )
 
+        val toolErrClass = if (audit.approved) ErrorClass.NONE else ProcessRewardVerifier.classifyError(finalOutcome?.error, finalOutcome?.outputSummary.orEmpty())
+        recordEpisodeSafe(
+            taskId = "tool-${startedAtMs}",
+            goal = prompt,
+            taskClass = TaskClass.FAST_TOOL,
+            routeMode = RouteMode.SYS1_TOOL,
+            skillId = null,
+            promptVariantId = null,
+            agentModelMap = emptyMap(),
+            outcomeStatus = if (audit.approved) "VERIFIED" else "FAILED",
+            errorClass = toolErrClass,
+            errorDetail = if (audit.approved) "" else audit.findings.joinToString("; "),
+            repairedFromSys1 = repairedFromSys1,
+            predictedConf = cogRoute.predictedConf,
+            verifiedScore = if (audit.approved) 1f else 0f,
+            tokensEst = 0,
+            latencyMs = System.currentTimeMillis() - startedAtMs,
+            isGuest = isGuestSession
+        )
+
         return OrchestrationResult(
             routedTo = decision.handler,
             department = decision.department,
@@ -1047,8 +1224,66 @@ class RoseOrchestrator(
             ultronAudit = audit,
             usedProvider = usedProvider,
             savedFiles = savedFiles.distinct(),
-            previewHtmlPath = previewPath
+            previewHtmlPath = previewPath,
+            tokensUsed = 0,
+            routeMode = RouteMode.SYS1_TOOL,
+            taskClass = TaskClass.FAST_TOOL
         )
+    }
+
+    private fun recordEpisodeSafe(
+        taskId: String,
+        goal: String,
+        taskClass: TaskClass,
+        routeMode: RouteMode,
+        skillId: String?,
+        promptVariantId: String?,
+        agentModelMap: Map<String, String>,
+        outcomeStatus: String,
+        errorClass: ErrorClass,
+        errorDetail: String,
+        repairedFromSys1: Boolean,
+        predictedConf: Float,
+        verifiedScore: Float,
+        tokensEst: Int,
+        latencyMs: Long,
+        isGuest: Boolean
+    ) {
+        val repo = episodeRepo ?: return
+        runCatching {
+            val mapJson = JSONObject().apply {
+                agentModelMap.forEach { (k, v) -> put(k, v) }
+            }.toString()
+            repo.recordEpisode(
+                EpisodeRecord(
+                    episodeId = "ep_${taskId}_${System.nanoTime().toString().takeLast(6)}",
+                    taskId = taskId,
+                    goalText = goal,
+                    taskClass = taskClass,
+                    routeMode = routeMode,
+                    skillId = skillId,
+                    promptVariantId = promptVariantId,
+                    agentModelMapJson = mapJson,
+                    outcomeStatus = outcomeStatus,
+                    errorClass = errorClass,
+                    errorDetail = errorDetail,
+                    repairedFromSys1 = repairedFromSys1,
+                    predictedConf = predictedConf,
+                    verifiedScore = verifiedScore,
+                    tokensEst = tokensEst,
+                    latencyMs = latencyMs,
+                    isGuest = isGuest
+                )
+            )
+            // Update bandit/calibration stats strictly on Owner episodes (never Guest!)
+            if (!isGuest) {
+                val ok = verifiedScore >= 0.8f
+                repo.updateReliability("route:${taskClass.id}", ok, latencyMs, tokensEst)
+                agentModelMap.values.distinct().forEach { modelKey ->
+                    repo.updateReliability("model:${modelKey}:${taskClass.id}", ok, latencyMs, tokensEst)
+                }
+            }
+        }
     }
 
     private fun extractToolArgs(tool: String, prompt: String): Map<String, String> = when (tool) {
