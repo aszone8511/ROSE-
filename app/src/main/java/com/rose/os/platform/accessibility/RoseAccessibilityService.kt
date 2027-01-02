@@ -4,13 +4,19 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.annotation.RequiresApi
+import com.rose.os.core.security.SensitiveActionGuard
+import com.rose.os.core.world.UiNodeSnapshotElement
+import com.rose.os.core.world.UiScreenState
+import com.rose.os.core.world.UiTraceStep
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,10 +31,33 @@ data class ScreenElement(
     val viewId: String,
     val className: String,
     val clickable: Boolean,
-    val editable: Boolean
+    val editable: Boolean,
+    val boundsLeft: Int = 0,
+    val boundsTop: Int = 0,
+    val boundsRight: Int = 0,
+    val boundsBottom: Int = 0,
+    val isEnabled: Boolean = true,
+    val isChecked: Boolean = false,
+    val indexInParent: Int = 0
 ) {
     val label: String
         get() = text.ifBlank { contentDesc }.ifBlank { viewId.substringAfterLast("/") }
+
+    fun toUiElement(): UiNodeSnapshotElement = UiNodeSnapshotElement(
+        text = text,
+        contentDesc = contentDesc,
+        viewId = viewId,
+        className = className,
+        clickable = clickable,
+        editable = editable,
+        boundsLeft = boundsLeft,
+        boundsTop = boundsTop,
+        boundsRight = boundsRight,
+        boundsBottom = boundsBottom,
+        isEnabled = isEnabled,
+        isChecked = isChecked,
+        indexInParent = indexInParent
+    )
 }
 
 data class ScreenSnapshot(
@@ -46,22 +75,18 @@ data class ScreenSnapshot(
             "Package: $packageName\nVisible UI: ${labels.joinToString(" | ")}"
         }
     }
+
+    fun toUiScreenState(activityHint: String = ""): UiScreenState = UiScreenState(
+        packageName = packageName,
+        activityHint = activityHint,
+        elements = elements.map { it.toUiElement() },
+        capturedAtMs = capturedAtMs
+    )
 }
 
 object AccessibilityPrivacyGuard {
-    private val sensitiveKeywords = listOf(
-        "bank", "upi", "paytm", "phonepe", "google.android.apps.nbu.paisa", "gpay",
-        "paypal", "stripe", "razorpay", "wallet", "crypto", "binance", "coinbase",
-        "bitwarden", "1password", "keepass", "lastpass", "dashlane", "authy",
-        "authenticator", "password", "keyguard", "biometric"
-    )
-
-    fun isSensitivePackage(packageName: String, userBlocklist: Set<String> = emptySet()): Boolean {
-        val lower = packageName.trim().lowercase()
-        if (lower.isBlank()) return false
-        if (userBlocklist.any { it.trim().lowercase() == lower }) return true
-        return sensitiveKeywords.any { lower.contains(it) }
-    }
+    fun isSensitivePackage(packageName: String, userBlocklist: Set<String> = emptySet()): Boolean =
+        SensitiveActionGuard.isSensitivePackage(packageName, userBlocklist)
 }
 
 class RoseAccessibilityService : AccessibilityService() {
@@ -98,11 +123,16 @@ class RoseAccessibilityService : AccessibilityService() {
         lastSnapshotAtMs = now
         _lastSnapshot.value = snap
 
-        val labels = snap.elements.map { it.label }.filter { it.isNotBlank() }.distinct().take(20)
-        if (labels.isNotEmpty()) {
+        // Passive non-ROSE learning strips raw leaf text and retains structural resource/layout hints only.
+        val structuralLabels = snap.elements
+            .map { it.viewId.substringAfterLast('/').trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(20)
+        if (structuralLabels.isNotEmpty()) {
             if (lastLearnedByPkg.size > 100) lastLearnedByPkg.clear()
             lastLearnedByPkg[pkg] = now
-            onAppStructureLearned?.invoke(pkg, labels)
+            onAppStructureLearned?.invoke(pkg, structuralLabels)
         }
     }
 
@@ -116,66 +146,196 @@ class RoseAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun foregroundPackage(): String =
-        runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
-            ?: _currentForegroundPackage.value
+    /**
+     * Resolves the foreground application window while skipping IME keyboards and ROSE's own overlay.
+     */
+    private fun acquireTargetRoot(): AccessibilityNodeInfo? {
+        val windowList = runCatching { windows }.getOrNull()
+        if (!windowList.isNullOrEmpty()) {
+            val candidate = windowList
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedByDescending { if (it.isActive) 2 else if (it.isFocused) 1 else 0 }
+                .firstNotNullOfOrNull { win ->
+                    val root = runCatching { win.root }.getOrNull() ?: return@firstNotNullOfOrNull null
+                    val pkg = runCatching { root.packageName?.toString() }.getOrNull().orEmpty()
+                    if (pkg.isBlank() || pkg == packageName) {
+                        safeRecycle(root)
+                        null
+                    } else {
+                        root
+                    }
+                }
+            if (candidate != null) return candidate
+        }
+        return runCatching { rootInActiveWindow }.getOrNull()
+    }
+
+    private fun safeRecycle(node: AccessibilityNodeInfo?) {
+        if (node == null) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION")
+            runCatching { node.recycle() }
+        }
+    }
+
+    fun foregroundPackage(): String {
+        val root = acquireTargetRoot()
+        val pkg = try {
+            runCatching { root?.packageName?.toString() }.getOrNull()
+        } finally {
+            safeRecycle(root)
+        }
+        return pkg?.takeIf { it.isNotBlank() && it != packageName } ?: _currentForegroundPackage.value
+    }
 
     fun captureSnapshot(maxNodes: Int = 140): ScreenSnapshot? = runCatching {
-        val root = rootInActiveWindow ?: return null
-        val pkg = root.packageName?.toString().orEmpty()
-        if (AccessibilityPrivacyGuard.isSensitivePackage(pkg, customBlockedPackages)) {
-            return ScreenSnapshot(
-                packageName = pkg,
-                elements = emptyList(),
-                blockedReason = "Protected app ($pkg) — screen reading is blocked by ROSE Privacy Guard."
-            )
+        val root = acquireTargetRoot() ?: return null
+        try {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (AccessibilityPrivacyGuard.isSensitivePackage(pkg, customBlockedPackages)) {
+                return ScreenSnapshot(
+                    packageName = pkg,
+                    elements = emptyList(),
+                    blockedReason = "Protected app ($pkg) — screen reading is blocked by ROSE Privacy Guard."
+                )
+            }
+            val elements = mutableListOf<ScreenElement>()
+            traverse(root, elements, maxNodes = maxNodes, indexInParent = 0)
+            ScreenSnapshot(packageName = pkg, elements = elements).also { _lastSnapshot.value = it }
+        } finally {
+            safeRecycle(root)
         }
-        val elements = mutableListOf<ScreenElement>()
-        traverse(root, elements, maxNodes = maxNodes)
-        ScreenSnapshot(packageName = pkg, elements = elements).also { _lastSnapshot.value = it }
     }.getOrNull()
 
-    fun clickByText(query: String): Boolean = runCatching {
-        val root = rootInActiveWindow ?: return false
-        val pkg = root.packageName?.toString().orEmpty()
-        if (AccessibilityPrivacyGuard.isSensitivePackage(pkg, customBlockedPackages)) return false
-        val matches = root.findAccessibilityNodeInfosByText(query) ?: return false
-        for (node in matches) {
-            var cursor: AccessibilityNodeInfo? = node
-            var depth = 0
-            while (cursor != null && depth < 10) {
-                if (cursor.isClickable && cursor.isEnabled && cursor.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return true
-                }
-                cursor = cursor.parent
-                depth++
+    fun countMatchesByText(query: String): Int = runCatching {
+        if (query.isBlank()) return 0
+        val root = acquireTargetRoot() ?: return 0
+        try {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (AccessibilityPrivacyGuard.isSensitivePackage(pkg, customBlockedPackages)) return 0
+            val matches = root.findAccessibilityNodeInfosByText(query) ?: return 0
+            val count = matches.count { node ->
+                val text = node.text?.toString().orEmpty()
+                val desc = node.contentDescription?.toString().orEmpty()
+                text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)
             }
+            matches.forEach { safeRecycle(it) }
+            count
+        } finally {
+            safeRecycle(root)
         }
-        false
+    }.getOrDefault(0)
+
+    fun clickByText(query: String, enforceSensitiveGuard: Boolean = true): Boolean = runCatching {
+        val root = acquireTargetRoot() ?: return false
+        try {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (AccessibilityPrivacyGuard.isSensitivePackage(pkg, customBlockedPackages)) return false
+            val matches = root.findAccessibilityNodeInfosByText(query) ?: return false
+            if (enforceSensitiveGuard && !SensitiveActionGuard.evaluateAction(
+                    packageName = pkg,
+                    actionKind = "CLICK",
+                    targetLabel = query,
+                    elementCount = matches.size.coerceAtLeast(1),
+                    customBlockedPackages = customBlockedPackages
+                ).allowed
+            ) {
+                matches.forEach { safeRecycle(it) }
+                return false
+            }
+            var clicked = false
+            for (node in matches) {
+                if (clicked) {
+                    safeRecycle(node)
+                    continue
+                }
+                var cursor: AccessibilityNodeInfo? = node
+                var depth = 0
+                while (cursor != null && depth < 10) {
+                    val isClickable = runCatching { cursor.isClickable && cursor.isEnabled }.getOrDefault(false)
+                    if (isClickable && runCatching { cursor.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+                        clicked = true
+                        if (cursor !== node) safeRecycle(cursor)
+                        break
+                    }
+                    val parent = runCatching { cursor.parent }.getOrNull()
+                    if (cursor !== node) safeRecycle(cursor)
+                    cursor = parent
+                    depth++
+                }
+                safeRecycle(node)
+            }
+            clicked
+        } finally {
+            safeRecycle(root)
+        }
     }.getOrDefault(false)
 
     fun typeIntoFocused(text: String): Boolean = runCatching {
-        val root = rootInActiveWindow ?: return false
-        val pkg = root.packageName?.toString().orEmpty()
-        if (AccessibilityPrivacyGuard.isSensitivePackage(pkg, customBlockedPackages)) return false
-        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        if (target.isPassword) return false
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        val root = acquireTargetRoot() ?: return false
+        try {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (AccessibilityPrivacyGuard.isSensitivePackage(pkg, customBlockedPackages)) return false
+            val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+            try {
+                if (target.isPassword) return false
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            } finally {
+                safeRecycle(target)
+            }
+        } finally {
+            safeRecycle(root)
         }
-        target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }.getOrDefault(false)
 
     fun scrollForward(): Boolean = runCatching {
-        val root = rootInActiveWindow ?: return false
-        scrollRecursive(root, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, depth = 0)
+        val root = acquireTargetRoot() ?: return false
+        try {
+            scrollRecursive(root, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, depth = 0)
+        } finally {
+            safeRecycle(root)
+        }
     }.getOrDefault(false)
 
     fun scrollBackward(): Boolean = runCatching {
-        val root = rootInActiveWindow ?: return false
-        scrollRecursive(root, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, depth = 0)
+        val root = acquireTargetRoot() ?: return false
+        try {
+            scrollRecursive(root, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, depth = 0)
+        } finally {
+            safeRecycle(root)
+        }
     }.getOrDefault(false)
+
+    fun performBack(): Boolean = runCatching {
+        performGlobalAction(GLOBAL_ACTION_BACK)
+    }.getOrDefault(false)
+
+    fun recordRoseTransition(
+        actionKind: String,
+        targetSelector: String,
+        valueArg: String,
+        before: ScreenSnapshot?,
+        after: ScreenSnapshot?,
+        succeeded: Boolean,
+        latencyMs: Long
+    ) {
+        if (before == null || after == null) return
+        if (AccessibilityPrivacyGuard.isSensitivePackage(before.packageName, customBlockedPackages)) return
+        onRoseTransitionRecorded?.invoke(
+            UiTraceStep(
+                fromScreen = before.toUiScreenState(),
+                actionKind = actionKind,
+                targetSelector = targetSelector,
+                valueArg = valueArg,
+                toScreen = after.toUiScreenState(),
+                succeeded = succeeded,
+                latencyMs = latencyMs
+            )
+        )
+    }
 
     fun performSwipe(direction: String): Boolean {
         val metrics = resources.displayMetrics
@@ -278,12 +438,23 @@ class RoseAccessibilityService : AccessibilityService() {
         val count = runCatching { node.childCount }.getOrDefault(0).coerceAtMost(40)
         for (i in 0 until count) {
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-            if (scrollRecursive(child, action, depth + 1)) return true
+            val scrolled = try {
+                scrollRecursive(child, action, depth + 1)
+            } finally {
+                safeRecycle(child)
+            }
+            if (scrolled) return true
         }
         return false
     }
 
-    private fun traverse(node: AccessibilityNodeInfo, out: MutableList<ScreenElement>, maxNodes: Int, depth: Int = 0) {
+    private fun traverse(
+        node: AccessibilityNodeInfo,
+        out: MutableList<ScreenElement>,
+        maxNodes: Int,
+        depth: Int = 0,
+        indexInParent: Int = 0
+    ) {
         if (out.size >= maxNodes || depth > 22) return
         // NEVER capture password / masked field contents
         val isPwd = runCatching { node.isPassword }.getOrDefault(false)
@@ -294,6 +465,8 @@ class RoseAccessibilityService : AccessibilityService() {
             val clickable = runCatching { node.isClickable }.getOrDefault(false)
             val editable = runCatching { node.isEditable }.getOrDefault(false)
             if (text.isNotBlank() || desc.isNotBlank() || clickable || editable) {
+                val bounds = Rect()
+                runCatching { node.getBoundsInScreen(bounds) }
                 out.add(
                     ScreenElement(
                         text = text,
@@ -301,7 +474,14 @@ class RoseAccessibilityService : AccessibilityService() {
                         viewId = viewId,
                         className = runCatching { node.className?.toString() }.getOrNull().orEmpty(),
                         clickable = clickable,
-                        editable = editable
+                        editable = editable,
+                        boundsLeft = bounds.left,
+                        boundsTop = bounds.top,
+                        boundsRight = bounds.right,
+                        boundsBottom = bounds.bottom,
+                        isEnabled = runCatching { node.isEnabled }.getOrDefault(true),
+                        isChecked = runCatching { node.isChecked }.getOrDefault(false),
+                        indexInParent = indexInParent
                     )
                 )
             }
@@ -309,7 +489,11 @@ class RoseAccessibilityService : AccessibilityService() {
         val count = runCatching { node.childCount }.getOrDefault(0).coerceAtMost(40)
         for (i in 0 until count) {
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-            traverse(child, out, maxNodes, depth + 1)
+            try {
+                traverse(child, out, maxNodes, depth + 1, i)
+            } finally {
+                safeRecycle(child)
+            }
             if (out.size >= maxNodes) return
         }
     }
@@ -328,6 +512,8 @@ class RoseAccessibilityService : AccessibilityService() {
         var customBlockedPackages: Set<String> = emptySet()
 
         var onAppStructureLearned: ((packageName: String, labels: List<String>) -> Unit)? = null
+
+        var onRoseTransitionRecorded: ((UiTraceStep) -> Unit)? = null
 
         private val _currentForegroundPackage = MutableStateFlow("")
         val currentForegroundPackage: StateFlow<String> = _currentForegroundPackage.asStateFlow()

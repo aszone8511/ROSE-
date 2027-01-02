@@ -91,6 +91,16 @@ class RoseApplication : Application() {
         private set
     lateinit var otaInstaller: com.rose.os.platform.update.OtaInstaller
         private set
+    lateinit var uiWorldGraphRepo: com.rose.os.core.world.UiWorldGraphRepository
+        private set
+    lateinit var uiWorldGraph: com.rose.os.core.world.UiWorldGraph
+        private set
+    lateinit var skillRepo: com.rose.os.core.skills.SkillRepository
+        private set
+    lateinit var skillCompiler: com.rose.os.core.skills.SkillCompiler
+        private set
+    lateinit var skillReplayEngine: com.rose.os.core.skills.SkillReplayEngine
+        private set
 
     val transport = UrlConnectionTransport()
 
@@ -175,6 +185,75 @@ class RoseApplication : Application() {
         otaInstaller = com.rose.os.platform.update.OtaInstaller(this)
         _isGuestLocked.value = vault.getString(KEY_GUEST_LOCKED, "false") == "true"
 
+        uiWorldGraphRepo = object : com.rose.os.core.world.UiWorldGraphRepository {
+            override fun upsertNode(node: com.rose.os.core.world.UiNode) { runCatching { db.upsertUiNode(node) } }
+            override fun getNode(nodeHash: String) = runCatching { db.getUiNode(nodeHash) }.getOrNull()
+            override fun listNodes(packageName: String?, limit: Int) =
+                runCatching { db.listUiNodes(packageName, limit) }.getOrDefault(emptyList())
+            override fun upsertEdge(edge: com.rose.os.core.world.UiEdge) { runCatching { db.upsertUiEdge(edge) } }
+            override fun getEdge(edgeId: String) = runCatching { db.getUiEdge(edgeId) }.getOrNull()
+            override fun listEdges(packageName: String, fromNode: String?, limit: Int) =
+                runCatching { db.listUiEdges(packageName, fromNode, limit) }.getOrDefault(emptyList())
+            override fun listAllEdges(limit: Int) =
+                runCatching { db.listAllUiEdges(limit) }.getOrDefault(emptyList())
+            override fun deletePackageGraph(packageName: String): Int =
+                runCatching { db.deletePackageGraph(packageName) }.getOrDefault(0)
+        }
+        uiWorldGraph = com.rose.os.core.world.UiWorldGraph(
+            repo = uiWorldGraphRepo,
+            appMapProjector = { pkg, labels ->
+                runCatching {
+                    val appLabel = appLauncher.appLabelForPackage(pkg)
+                    db.upsertLearnedApp(pkg, appLabel, labels)
+                }
+            },
+            customBlockedPackagesProvider = { RoseAccessibilityService.customBlockedPackages }
+        )
+        skillRepo = object : com.rose.os.core.skills.SkillRepository {
+            override fun upsertSkill(skill: com.rose.os.core.skills.CompiledSkill) { runCatching { db.upsertCompiledSkill(skill) } }
+            override fun getSkill(skillId: String) = runCatching { db.getCompiledSkill(skillId) }.getOrNull()
+            override fun listSkills(enabledOnly: Boolean, limit: Int) =
+                runCatching { db.listCompiledSkills(enabledOnly, limit) }.getOrDefault(emptyList())
+            override fun deleteSkill(skillId: String): Boolean =
+                runCatching { db.deleteCompiledSkill(skillId) }.getOrDefault(false)
+            override fun updateSkillOutcome(skillId: String, succeeded: Boolean) {
+                runCatching { db.updateCompiledSkillOutcome(skillId, succeeded) }
+            }
+        }
+        skillCompiler = com.rose.os.core.skills.SkillCompiler { RoseAccessibilityService.customBlockedPackages }
+        val screenDriver = object : com.rose.os.core.skills.SkillScreenDriver {
+            override fun isConnected(): Boolean = RoseAccessibilityService.instance != null
+            override fun foregroundPackage(): String = RoseAccessibilityService.instance?.foregroundPackage().orEmpty()
+            override fun captureState() = RoseAccessibilityService.instance?.captureSnapshot()?.toUiScreenState()
+            override fun launchApp(packageName: String): Boolean =
+                runCatching {
+                    val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return false
+                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                    true
+                }.getOrDefault(false)
+            override fun countMatches(selector: String): Int =
+                RoseAccessibilityService.instance?.countMatchesByText(selector) ?: 0
+            override fun click(selector: String): Boolean =
+                RoseAccessibilityService.instance?.clickByText(selector) ?: false
+            override fun typeText(text: String): Boolean =
+                RoseAccessibilityService.instance?.typeIntoFocused(text) ?: false
+            override fun scroll(forward: Boolean): Boolean =
+                if (forward) RoseAccessibilityService.instance?.scrollForward() ?: false
+                else RoseAccessibilityService.instance?.scrollBackward() ?: false
+            override fun swipe(direction: String): Boolean =
+                RoseAccessibilityService.instance?.performSwipe(direction) ?: false
+            override fun pressBack(): Boolean =
+                RoseAccessibilityService.instance?.performBack() ?: false
+            override suspend fun delayMs(ms: Long) { kotlinx.coroutines.delay(ms) }
+        }
+        skillReplayEngine = com.rose.os.core.skills.SkillReplayEngine(
+            driver = screenDriver,
+            skillRepo = skillRepo,
+            worldGraph = uiWorldGraph,
+            customBlockedPackagesProvider = { RoseAccessibilityService.customBlockedPackages }
+        )
+
         modelRegistry = ModelRegistry(
             transport = transport,
             secretResolver = { ref -> vault.getSecret(ref.alias) },
@@ -220,10 +299,20 @@ class RoseApplication : Application() {
                 .toSet()
 
         RoseAccessibilityService.onAppStructureLearned = { pkg, labels ->
-            appScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val appLabel = appLauncher.appLabelForPackage(pkg)
-                    db.upsertLearnedApp(pkg, appLabel, labels)
+            if (!_isGuestLocked.value) {
+                appScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val appLabel = appLauncher.appLabelForPackage(pkg)
+                        db.upsertLearnedApp(pkg, appLabel, labels)
+                    }
+                }
+            }
+        }
+
+        RoseAccessibilityService.onRoseTransitionRecorded = { traceStep ->
+            if (!_isGuestLocked.value) {
+                appScope.launch(Dispatchers.IO) {
+                    runCatching { uiWorldGraph.recordTransition(traceStep) }
                 }
             }
         }

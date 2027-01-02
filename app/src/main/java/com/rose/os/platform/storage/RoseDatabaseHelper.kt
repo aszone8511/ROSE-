@@ -1273,6 +1273,304 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         db.execSQL("DELETE FROM evolution_proposals WHERE proposal_id NOT IN (SELECT proposal_id FROM evolution_proposals ORDER BY created_at_ms DESC LIMIT 200)")
     }
 
+    fun upsertUiNode(node: com.rose.os.core.world.UiNode) {
+        val arr = JSONArray()
+        node.anchorLabels.forEach { arr.put(it) }
+        val cv = ContentValues().apply {
+            put("node_hash", node.nodeHash)
+            put("package_name", node.packageName)
+            put("activity_hint", node.activityHint)
+            put("structural_sig", node.structuralSig)
+            put("anchor_labels_json", arr.toString())
+            put("visit_count", node.visitCount)
+            put("last_seen_ms", node.lastSeenMs)
+        }
+        writableDatabase.insertWithOnConflict("ui_nodes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getUiNode(nodeHash: String): com.rose.os.core.world.UiNode? {
+        readableDatabase.rawQuery(
+            "SELECT node_hash,package_name,activity_hint,structural_sig,anchor_labels_json,visit_count,last_seen_ms FROM ui_nodes WHERE node_hash = ?",
+            arrayOf(nodeHash)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return com.rose.os.core.world.UiNode(
+                nodeHash = c.getString(0),
+                packageName = c.getString(1),
+                activityHint = c.getString(2),
+                structuralSig = c.getString(3),
+                anchorLabels = jsonToStringList(c.getString(4)),
+                visitCount = c.getInt(5),
+                lastSeenMs = c.getLong(6)
+            )
+        }
+    }
+
+    fun listUiNodes(packageName: String? = null, limit: Int = 200): List<com.rose.os.core.world.UiNode> {
+        val out = mutableListOf<com.rose.os.core.world.UiNode>()
+        val (sql, args) = if (packageName.isNullOrBlank()) {
+            "SELECT node_hash,package_name,activity_hint,structural_sig,anchor_labels_json,visit_count,last_seen_ms FROM ui_nodes ORDER BY last_seen_ms DESC LIMIT ?" to arrayOf(limit.toString())
+        } else {
+            "SELECT node_hash,package_name,activity_hint,structural_sig,anchor_labels_json,visit_count,last_seen_ms FROM ui_nodes WHERE package_name = ? ORDER BY last_seen_ms DESC LIMIT ?" to arrayOf(packageName, limit.toString())
+        }
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.world.UiNode(
+                        nodeHash = c.getString(0),
+                        packageName = c.getString(1),
+                        activityHint = c.getString(2),
+                        structuralSig = c.getString(3),
+                        anchorLabels = jsonToStringList(c.getString(4)),
+                        visitCount = c.getInt(5),
+                        lastSeenMs = c.getLong(6)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun upsertUiEdge(edge: com.rose.os.core.world.UiEdge) {
+        val cv = ContentValues().apply {
+            put("edge_id", edge.edgeId)
+            put("package_name", edge.packageName)
+            put("from_node", edge.fromNode)
+            put("to_node", edge.toNode)
+            put("action_kind", edge.actionKind)
+            put("target_selector", edge.targetSelector)
+            put("success_alpha", edge.successAlpha)
+            put("fail_beta", edge.failBeta)
+            put("is_sensitive", if (edge.isSensitive) 1 else 0)
+            put("avg_latency_ms", edge.avgLatencyMs)
+            put("last_used_ms", edge.lastUsedMs)
+        }
+        writableDatabase.insertWithOnConflict("ui_edges", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getUiEdge(edgeId: String): com.rose.os.core.world.UiEdge? {
+        readableDatabase.rawQuery(
+            "SELECT edge_id,package_name,from_node,to_node,action_kind,target_selector,success_alpha,fail_beta,is_sensitive,avg_latency_ms,last_used_ms FROM ui_edges WHERE edge_id = ?",
+            arrayOf(edgeId)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return com.rose.os.core.world.UiEdge(
+                edgeId = c.getString(0),
+                packageName = c.getString(1),
+                fromNode = c.getString(2),
+                toNode = c.getString(3),
+                actionKind = c.getString(4),
+                targetSelector = c.getString(5),
+                successAlpha = c.getDouble(6),
+                failBeta = c.getDouble(7),
+                isSensitive = c.getInt(8) == 1,
+                avgLatencyMs = c.getDouble(9),
+                lastUsedMs = c.getLong(10)
+            )
+        }
+    }
+
+    fun listUiEdges(packageName: String, fromNode: String? = null, limit: Int = 400): List<com.rose.os.core.world.UiEdge> {
+        val out = mutableListOf<com.rose.os.core.world.UiEdge>()
+        val (sql, args) = if (fromNode.isNullOrBlank()) {
+            "SELECT edge_id,package_name,from_node,to_node,action_kind,target_selector,success_alpha,fail_beta,is_sensitive,avg_latency_ms,last_used_ms FROM ui_edges WHERE package_name = ? ORDER BY last_used_ms DESC LIMIT ?" to arrayOf(packageName, limit.toString())
+        } else {
+            "SELECT edge_id,package_name,from_node,to_node,action_kind,target_selector,success_alpha,fail_beta,is_sensitive,avg_latency_ms,last_used_ms FROM ui_edges WHERE package_name = ? AND from_node = ? ORDER BY last_used_ms DESC LIMIT ?" to arrayOf(packageName, fromNode, limit.toString())
+        }
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.world.UiEdge(
+                        edgeId = c.getString(0),
+                        packageName = c.getString(1),
+                        fromNode = c.getString(2),
+                        toNode = c.getString(3),
+                        actionKind = c.getString(4),
+                        targetSelector = c.getString(5),
+                        successAlpha = c.getDouble(6),
+                        failBeta = c.getDouble(7),
+                        isSensitive = c.getInt(8) == 1,
+                        avgLatencyMs = c.getDouble(9),
+                        lastUsedMs = c.getLong(10)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun listAllUiEdges(limit: Int = 400): List<com.rose.os.core.world.UiEdge> {
+        val out = mutableListOf<com.rose.os.core.world.UiEdge>()
+        readableDatabase.rawQuery(
+            "SELECT edge_id,package_name,from_node,to_node,action_kind,target_selector,success_alpha,fail_beta,is_sensitive,avg_latency_ms,last_used_ms FROM ui_edges ORDER BY last_used_ms DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    com.rose.os.core.world.UiEdge(
+                        edgeId = c.getString(0),
+                        packageName = c.getString(1),
+                        fromNode = c.getString(2),
+                        toNode = c.getString(3),
+                        actionKind = c.getString(4),
+                        targetSelector = c.getString(5),
+                        successAlpha = c.getDouble(6),
+                        failBeta = c.getDouble(7),
+                        isSensitive = c.getInt(8) == 1,
+                        avgLatencyMs = c.getDouble(9),
+                        lastUsedMs = c.getLong(10)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun deletePackageGraph(packageName: String): Int {
+        val n = writableDatabase.delete("ui_nodes", "package_name = ?", arrayOf(packageName))
+        val e = writableDatabase.delete("ui_edges", "package_name = ?", arrayOf(packageName))
+        return n + e
+    }
+
+    fun upsertCompiledSkill(skill: com.rose.os.core.skills.CompiledSkill) {
+        val slotsArr = JSONArray().apply {
+            skill.slots.forEach {
+                put(JSONObject().put("name", it.name).put("hint", it.hint).put("example", it.exampleValue))
+            }
+        }
+        val stepsArr = JSONArray().apply {
+            skill.steps.forEach {
+                put(
+                    JSONObject()
+                        .put("stepIndex", it.stepIndex)
+                        .put("actionKind", it.actionKind)
+                        .put("targetSelector", it.targetSelector)
+                        .put("argTemplate", it.argTemplate)
+                        .put("expectedFromNode", it.expectedFromNode)
+                        .put("expectedToNode", it.expectedToNode)
+                        .put("settleTimeoutMs", it.settleTimeoutMs)
+                        .put("isSensitive", it.isSensitive)
+                )
+            }
+        }
+        val preArr = JSONArray().apply {
+            if (skill.packageName.isNotBlank() && skill.preconditions.none { it.startsWith("pkg:") }) {
+                put("pkg:${skill.packageName}")
+            }
+            skill.preconditions.forEach { put(it) }
+        }
+        val cv = ContentValues().apply {
+            put("skill_id", skill.skillId)
+            put("name", skill.name)
+            put("intent_pattern", skill.intentPattern)
+            put("slots_json", slotsArr.toString())
+            put("steps_json", stepsArr.toString())
+            put("preconditions_json", preArr.toString())
+            put("postconditions_json", JSONArray(skill.postconditions).toString())
+            put("origin_episode_ids", JSONArray(skill.originEpisodeIds).toString())
+            put("success_count", skill.successCount)
+            put("fail_count", skill.failCount)
+            put("enabled", if (skill.enabled) 1 else 0)
+            put("version", skill.version)
+            put("created_at_ms", skill.createdAtMs)
+        }
+        writableDatabase.insertWithOnConflict("compiled_skills", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getCompiledSkill(skillId: String): com.rose.os.core.skills.CompiledSkill? {
+        readableDatabase.rawQuery(
+            "SELECT skill_id,name,intent_pattern,slots_json,steps_json,preconditions_json,postconditions_json,origin_episode_ids,success_count,fail_count,enabled,version,created_at_ms FROM compiled_skills WHERE skill_id = ?",
+            arrayOf(skillId)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return parseCompiledSkillRow(c)
+        }
+    }
+
+    fun listCompiledSkills(enabledOnly: Boolean = false, limit: Int = 150): List<com.rose.os.core.skills.CompiledSkill> {
+        val out = mutableListOf<com.rose.os.core.skills.CompiledSkill>()
+        val sql = if (enabledOnly) {
+            "SELECT skill_id,name,intent_pattern,slots_json,steps_json,preconditions_json,postconditions_json,origin_episode_ids,success_count,fail_count,enabled,version,created_at_ms FROM compiled_skills WHERE enabled = 1 ORDER BY created_at_ms DESC LIMIT ?"
+        } else {
+            "SELECT skill_id,name,intent_pattern,slots_json,steps_json,preconditions_json,postconditions_json,origin_episode_ids,success_count,fail_count,enabled,version,created_at_ms FROM compiled_skills ORDER BY created_at_ms DESC LIMIT ?"
+        }
+        readableDatabase.rawQuery(sql, arrayOf(limit.toString())).use { c ->
+            while (c.moveToNext()) out.add(parseCompiledSkillRow(c))
+        }
+        return out
+    }
+
+    fun deleteCompiledSkill(skillId: String): Boolean =
+        writableDatabase.delete("compiled_skills", "skill_id = ?", arrayOf(skillId)) > 0
+
+    fun updateCompiledSkillOutcome(skillId: String, succeeded: Boolean) {
+        val cur = getCompiledSkill(skillId) ?: return
+        upsertCompiledSkill(
+            cur.copy(
+                successCount = cur.successCount + if (succeeded) 1 else 0,
+                failCount = cur.failCount + if (succeeded) 0 else 1
+            )
+        )
+    }
+
+    private fun parseCompiledSkillRow(c: android.database.Cursor): com.rose.os.core.skills.CompiledSkill {
+        val pre = jsonToStringList(c.getString(5))
+        val pkg = pre.firstOrNull { it.startsWith("pkg:") }?.removePrefix("pkg:").orEmpty()
+        val slots = mutableListOf<com.rose.os.core.skills.SkillSlot>()
+        runCatching {
+            val arr = JSONArray(c.getString(3))
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                slots.add(com.rose.os.core.skills.SkillSlot(o.optString("name"), o.optString("hint"), o.optString("example")))
+            }
+        }
+        val steps = mutableListOf<com.rose.os.core.skills.SkillStep>()
+        runCatching {
+            val arr = JSONArray(c.getString(4))
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                steps.add(
+                    com.rose.os.core.skills.SkillStep(
+                        stepIndex = o.optInt("stepIndex", i),
+                        actionKind = o.optString("actionKind"),
+                        targetSelector = o.optString("targetSelector"),
+                        argTemplate = o.optString("argTemplate"),
+                        expectedFromNode = o.optString("expectedFromNode"),
+                        expectedToNode = o.optString("expectedToNode"),
+                        settleTimeoutMs = o.optLong("settleTimeoutMs", 900L),
+                        isSensitive = o.optBoolean("isSensitive", false)
+                    )
+                )
+            }
+        }
+        return com.rose.os.core.skills.CompiledSkill(
+            skillId = c.getString(0),
+            name = c.getString(1),
+            intentPattern = c.getString(2),
+            packageName = pkg,
+            slots = slots,
+            steps = steps,
+            preconditions = pre,
+            postconditions = jsonToStringList(c.getString(6)),
+            originEpisodeIds = jsonToStringList(c.getString(7)),
+            successCount = c.getInt(8),
+            failCount = c.getInt(9),
+            enabled = c.getInt(10) == 1,
+            version = c.getInt(11),
+            createdAtMs = c.getLong(12)
+        )
+    }
+
+    private fun jsonToStringList(json: String): List<String> = runCatching {
+        val arr = JSONArray(json)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s.isNotBlank()) add(s)
+            }
+        }
+    }.getOrDefault(emptyList())
+
     companion object {
         private const val DB_NAME = "rose_os.db"
         private const val DB_VERSION = 5

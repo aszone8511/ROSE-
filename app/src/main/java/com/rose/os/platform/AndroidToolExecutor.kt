@@ -167,17 +167,25 @@ class AndroidToolExecutor(
             "tap_element" -> {
                 val target = arguments["target"].orEmpty()
                 val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val before = service.captureSnapshot(maxNodes = 90)
+                val startMs = System.currentTimeMillis()
                 val ok = service.clickByText(target)
+                val after = if (ok) service.captureSnapshot(maxNodes = 90) else before
+                service.recordRoseTransition("CLICK", target, "", before, after, ok, System.currentTimeMillis() - startMs)
                 if (ok) {
                     ExecutionOutcome(toolName, true, listOf(VerificationEvidence("clicked_text", target)), "Tapped '$target'.")
                 } else {
-                    ExecutionOutcome(toolName, false, emptyList(), "Couldn't find a clickable element matching '$target'.", "ELEMENT_NOT_FOUND")
+                    ExecutionOutcome(toolName, false, emptyList(), "Couldn't find or safely tap '$target'.", "ELEMENT_NOT_FOUND")
                 }
             }
 
             "scroll_screen" -> {
                 val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val before = service.captureSnapshot(maxNodes = 90)
+                val startMs = System.currentTimeMillis()
                 val ok = service.scrollForward()
+                val after = if (ok) service.captureSnapshot(maxNodes = 90) else before
+                service.recordRoseTransition("SCROLL_FORWARD", "", "", before, after, ok, System.currentTimeMillis() - startMs)
                 if (ok) {
                     ExecutionOutcome(toolName, true, listOf(VerificationEvidence("scrolled", "forward")), "Scrolled screen forward.")
                 } else {
@@ -187,7 +195,11 @@ class AndroidToolExecutor(
 
             "scroll_back" -> {
                 val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val before = service.captureSnapshot(maxNodes = 90)
+                val startMs = System.currentTimeMillis()
                 val ok = service.scrollBackward()
+                val after = if (ok) service.captureSnapshot(maxNodes = 90) else before
+                service.recordRoseTransition("SCROLL_BACK", "", "", before, after, ok, System.currentTimeMillis() - startMs)
                 if (ok) {
                     ExecutionOutcome(toolName, true, listOf(VerificationEvidence("scrolled", "backward")), "Scrolled screen back.")
                 } else {
@@ -198,7 +210,11 @@ class AndroidToolExecutor(
             "type_text" -> {
                 val text = arguments["text"].orEmpty()
                 val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val before = service.captureSnapshot(maxNodes = 90)
+                val startMs = System.currentTimeMillis()
                 val ok = service.typeIntoFocused(text)
+                val after = if (ok) service.captureSnapshot(maxNodes = 90) else before
+                service.recordRoseTransition("TYPE_TEXT", "focused_input", text, before, after, ok, System.currentTimeMillis() - startMs)
                 if (ok) {
                     ExecutionOutcome(toolName, true, listOf(VerificationEvidence("typed_length", text.length.toString())), "Typed into the focused input.")
                 } else {
@@ -208,7 +224,11 @@ class AndroidToolExecutor(
 
             "press_back" -> {
                 val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val before = service.captureSnapshot(maxNodes = 90)
+                val startMs = System.currentTimeMillis()
                 val ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                val after = if (ok) service.captureSnapshot(maxNodes = 90) else before
+                service.recordRoseTransition("PRESS_BACK", "", "", before, after, ok, System.currentTimeMillis() - startMs)
                 ExecutionOutcome(
                     toolName,
                     ok,
@@ -611,7 +631,11 @@ class AndroidToolExecutor(
             "swipe_screen" -> {
                 val dir = arguments["direction"].orEmpty().ifBlank { "up" }
                 val service = RoseAccessibilityService.instance ?: return missingAccessibility(toolName)
+                val before = service.captureSnapshot(maxNodes = 90)
+                val startMs = System.currentTimeMillis()
                 val ok = service.performSwipe(dir)
+                val after = if (ok) service.captureSnapshot(maxNodes = 90) else before
+                service.recordRoseTransition("SWIPE", dir, dir, before, after, ok, System.currentTimeMillis() - startMs)
                 ExecutionOutcome(
                     toolName,
                     ok,
