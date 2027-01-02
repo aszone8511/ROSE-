@@ -48,7 +48,7 @@ class RoseBackupCodecTest {
         )
 
         val json = RoseBackupCodec.encode(snapshot)
-        assertTrue(Regex("\"schemaVersion\"\\s*:\\s*1").containsMatchIn(json))
+        assertTrue(Regex("\"schemaVersion\"\\s*:\\s*2").containsMatchIn(json))
         assertTrue(Regex("\"includesSecrets\"\\s*:\\s*false").containsMatchIn(json))
         assertFalse(json.contains("api_key", ignoreCase = true))
         assertFalse(json.contains("sk-or-", ignoreCase = true))

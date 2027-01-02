@@ -1,30 +1,34 @@
-# ROSE OS — Helix Edition (`v9.0.0-helix1`)
+# ROSE OS — GENESIS Edition (`v10.0.0-genesis1`)
 
 **Project ROSE** is a free, open-source, phone-first Android AI assistant, **circular home screen launcher**, and **biometric lock screen overlay** — built with **Kotlin + Jetpack Compose + Material 3** (`minSdk 26`, `targetSdk 35`), **zero paid dependencies**, and **free cloud AI APIs only** (zero Ollama presets).
 
 ---
 
-## What's New in `v9.0.0-helix1` (Helix Edition)
+## What's New in `v10.0.0-genesis1` (GENESIS Edition)
 
-- **Single-Voice ROSE Interface**: Unified Talk screen under **ROSE** with a collapsible **"Behind the scenes"** trace drawer. Internal agent chatter is stripped before display and TTS, and `speak_replies` is respected consistently in foreground and background.
-- **Independent Per-Agent Model Routing (`Studio → AI Brain`)**: Assign separate free providers, models, fallback targets, temperatures, and context budgets across 8 specialist runners (`planner`, `researcher`, `coder`, `automation`, `vision`, `memory_docs`, `security`, `verifier`). Raw API keys stay strictly inside `SecureKeyVault` via opaque `VaultKeyRef` aliases, and every fallback is recorded.
-- **Multi-Step Autonomous DAG Planner**: Breaks complex natural-language requests into dependency-ordered steps with cycle rejection, live steering, tool permission guards, retries, and independent evidence verification (disk existence/location, foreground app, volume/brightness readback).
-- **Silent Standby Wake Engine (No More Repeating Beeps)**: Removed the ~1 Hz `SpeechRecognizer` standby loop. Default Mode A stays completely silent using the **Floating Overlay Orb**, **Ask ROSE Quick Settings tile**, or **Notification Ask action**, with an optional chime toggle (**default `OFF`**) and a pluggable Mode B `OfflineKeywordSpotter` hook.
-- **Cross-App Floating Overlay Orb**: Draggable `48dp` glowing orb over Chrome, WhatsApp, and YouTube expanding into a compact sheet with **Speak**, **Screen**, **Vision** (API 30+ on-demand screenshot analysis), **Stop**, and inline text input.
-- **Enterprise Operations Workspace (`Office`)**: 4 real-telemetry tabs (**Pulse**, **Docs**, **Tasks**, **Roster**) with folder creation, file move/preview/export, live DAG progress, and real `AgentMessage` logs (removed `"Demo Flow"`).
-- **Real-Telemetry Intelligence Topology (`Topology`)**: Static layered architectural map by default showing genuine age-decayed directional `AgentMessage` edges and a tap-to-inspect drawer (optional `3D Orbit` mode OFF by default).
-- **Security & Privacy Hardening**: Fail-closed tool permissions, SQLite v4 Guest chat isolation (auto-purged on Owner unlock), `BiometricPrompt` gate for `HIGH`-risk Marketplace activations, opt-in Accessibility passive learning (default `OFF`) + banking/UPI/password blocklist, `SecretScrubber`, `ExternalUrlGuard`, `requestId`-correlated Termux results, and zero-dependency Doze-aware local maintenance (`RoseMaintenanceJobService`).
+- **Dual-Process System-1 / System-2 Intelligence (`CognitiveRouter`)**: Deterministic tasks and learned UI skills execute at **0 tokens**, escalating novel or complex goals to parallel DAG planning or critique-and-revise execution.
+- **EAM UI World Graph & Compiled Skills**: ROSE remembers app layouts via structural fingerprints (`stripLeafText` privacy protection), avoids sensitive edges with Dijkstra routing, and compiles ≥2 verified non-guest traces into reusable slot-parameterized skills with automatic System-2 drift recovery.
+- **Semantic Task Programs & Lane-Safe Parallel DAG**: Executes independent waves in parallel with deterministic `SCREEN_UI`, `TERMUX`, and `FILE_PATH` mutex lanes, shared `GlobalBeliefState`, targeted `error_class` replanning, and 0-token `ProcessRewardVerifier` checks.
+- **Causal Memory, Brier Calibration & Bandit Routing**: Tracks real token usage, served models, latency, 429 cooldowns, Brier calibration, and empirically ranks fallback models via `BanditModelRouter`.
+- **3-Tier Verified Self-Evolution & Budgeted Dream Cycle**:
+  - **Tier 1**: Verified UI skill compiler (1-tap toggle/delete).
+  - **Tier 2**: `GepaPromptEvolver` + `ParetoFrontier` gated by 24 zero-call deterministic JVM checks, protected `security`/`verifier` prompts, 1-tap `Rollback`, and auto-rollback on regression.
+  - **Tier 3**: Atomic Git Data API Draft PRs (`rose-evo/*`) enforced by `EvolutionAllowlist` + API-only `evolution-guard.yml` + `BiometricPrompt` + matching `head_sha` + green CI.
+  - **Dream Cycle**: Native charging-only `JobScheduler` maintenance (battery ≥ 40%, default `12` HTTP attempts/day cap).
+- **Consolidated Evolution Lab UI**: Full-screen Obsidian Nebula hub (**Score**, **Skills**, **GEPA**, **PRs**) accessible from **Office → Pulse** and **Studio → AI Brain**.
+- **Verified Cert-Pinned OTA Self-Updater**: Checks GitHub Releases (ETag-cached), verifies `ROSE-OS-latest.apk.sha256` + optional pinned signing cert SHA-256, and hands verified APKs to Android `PackageInstaller`.
+- **Backup Codec v2 & Security Hardening**: Persisted `is_guest_locked`, canonical `SensitiveActionGuard`, `SecretScrubber` on all evolution tables, and v2 JSON backups (backward-compatible with v1, excluding sensitive edges and secrets).
 
 ---
 
 ## Documentation
-- **[docs/BEGINNER_GUIDE.md](docs/BEGINNER_GUIDE.md)** — 2-minute phone setup guide
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** — Helix v9.0 system architecture
-- **[SECURITY.md](SECURITY.md)** — Security & privacy model
+- **[docs/BEGINNER_GUIDE.md](docs/BEGINNER_GUIDE.md)** — Phone setup, optional stable signing secrets & fine-grained PAT guide
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** — GENESIS v10.0 system architecture
+- **[SECURITY.md](SECURITY.md)** — Security, privacy & evolution sandbox model
 - **[TESTING.md](TESTING.md)** — Automated verification vs. on-device checklist
 - **[CHANGELOG.md](CHANGELOG.md)** — Release history
 
 ---
 
 ## Direct APK Download (No Laptop, No Unzip!)
-Download **`ROSE-OS-latest.apk`** directly from [GitHub Releases](https://github.com/aszone8511/ROSE-/releases/latest).
+Download **`ROSE-OS-latest.apk`** (and optional **`ROSE-OS-latest.apk.sha256`**) directly from [GitHub Releases](https://github.com/aszone8511/ROSE-/releases/latest).

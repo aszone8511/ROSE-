@@ -76,7 +76,8 @@ fun SetupAndVisionScreen(
     onToggleWakeService: () -> Unit,
     onPreviewFile: (String) -> Unit,
     onSummarizeNotifications: (String) -> Unit,
-    onRunTermuxCommand: (String) -> Unit = {}
+    onRunTermuxCommand: (String) -> Unit = {},
+    onOpenEvolutionLab: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -292,7 +293,8 @@ fun SetupAndVisionScreen(
                     onStatusNote = { statusNote = it },
                     agentConfigs = agentConfigs,
                     expandedAgentId = expandedAgentId,
-                    onToggleAgentExpand = { id -> expandedAgentId = if (expandedAgentId == id) null else id }
+                    onToggleAgentExpand = { id -> expandedAgentId = if (expandedAgentId == id) null else id },
+                    onOpenEvolutionLab = onOpenEvolutionLab
                 )
 
                 SetupTab.PHONE -> studioPhoneTabContent(

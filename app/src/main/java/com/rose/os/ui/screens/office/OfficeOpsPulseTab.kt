@@ -1,16 +1,21 @@
 package com.rose.os.ui.screens.office
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,7 +48,8 @@ fun OfficeOpsPulseTab(
     connectedAccounts: Int,
     fallbackCount: Int,
     docCount: Int,
-    activeTaskRunning: Boolean
+    activeTaskRunning: Boolean,
+    onOpenEvolutionLab: (() -> Unit)? = null
 ) {
     val accOn by RoseAccessibilityService.isConnected.collectAsState()
     val wakeState by RoseVoiceService.wakeState.collectAsState()
@@ -59,6 +65,61 @@ fun OfficeOpsPulseTab(
                 RoseKpiTile("$docCount", "Docs", RoseColors.NeuralViolet, Modifier.weight(1f))
             }
         }
+
+        if (onOpenEvolutionLab != null) {
+            item(key = "pulse-evolution-lab") {
+                GlassCard(
+                    accent = RoseColors.NeuralViolet,
+                    showBrackets = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenEvolutionLab() }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Science,
+                                contentDescription = null,
+                                tint = RoseColors.NeuralViolet,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "GENESIS EVOLUTION LAB",
+                                    color = RoseColors.NeuralViolet,
+                                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.2.sp)
+                                )
+                                Text(
+                                    "Scorecard · Skills · GEPA · PRs · OTA",
+                                    color = RoseColors.TextSecondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            LuminousBadge("v10", RoseColors.NeuralViolet)
+                            Icon(
+                                Icons.Rounded.ChevronRight,
+                                contentDescription = "Open Evolution Lab",
+                                tint = RoseColors.TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
 
         item(key = "pulse-health") {
             GlassCard(accent = RoseColors.FridayCyan, modifier = Modifier.fillMaxWidth()) {

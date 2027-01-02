@@ -1,6 +1,8 @@
 package com.rose.os.core.storage
 
 import com.rose.os.core.ai.LessonEntry
+import com.rose.os.core.evolution.PromptVariant
+import com.rose.os.core.evolution.VariantStatus
 import com.rose.os.core.extensions.ExtensionEntry
 import com.rose.os.core.extensions.ExtensionKind
 import com.rose.os.core.extensions.ExtensionStatus
@@ -9,6 +11,11 @@ import com.rose.os.core.extensions.SecurityAuditReport
 import com.rose.os.core.security.AccessLevel
 import com.rose.os.core.security.RoseCapability
 import com.rose.os.core.security.UserProfile
+import com.rose.os.core.skills.CompiledSkill
+import com.rose.os.core.skills.SkillSlot
+import com.rose.os.core.skills.SkillStep
+import com.rose.os.core.world.UiEdge
+import com.rose.os.core.world.UiNode
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,15 +40,19 @@ data class RoseBackupBundle(
     val learnedApps: List<BackupLearnedApp> = emptyList(),
     val lessons: List<LessonEntry> = emptyList(),
     val users: List<UserProfile> = emptyList(),
-    val extensions: List<ExtensionEntry> = emptyList()
+    val extensions: List<ExtensionEntry> = emptyList(),
+    val compiledSkills: List<CompiledSkill> = emptyList(),
+    val uiNodes: List<UiNode> = emptyList(),
+    val uiEdges: List<UiEdge> = emptyList(),
+    val promptVariants: List<PromptVariant> = emptyList()
 )
 
 /**
- * Pure JVM JSON codec for portable ROSE state export/import.
- * Explicitly excludes API keys and Android Keystore secrets so backups are safe to inspect or copy.
+ * Pure JVM JSON codec for portable ROSE state export/import (v2, backward-compatible with v1).
+ * Explicitly excludes API keys, Android Keystore secrets, raw episodes, eval runs, and Guest rows.
  */
 object RoseBackupCodec {
-    const val SCHEMA_VERSION = 1
+    const val SCHEMA_VERSION = 2
 
     fun sanitizeGuestId(rawName: String): String {
         val slug = rawName.trim().lowercase()
@@ -141,14 +152,102 @@ object RoseBackupCodec {
         }
         root.put("extensions", extArr)
 
+        val skillArr = JSONArray()
+        bundle.compiledSkills.forEach { s ->
+            val slots = JSONArray().apply {
+                s.slots.forEach { put(JSONObject().put("name", it.name).put("hint", it.hint).put("example", it.exampleValue)) }
+            }
+            val steps = JSONArray().apply {
+                s.steps.forEach {
+                    put(
+                        JSONObject()
+                            .put("stepIndex", it.stepIndex)
+                            .put("actionKind", it.actionKind)
+                            .put("targetSelector", it.targetSelector)
+                            .put("argTemplate", it.argTemplate)
+                            .put("expectedFromNode", it.expectedFromNode)
+                            .put("expectedToNode", it.expectedToNode)
+                            .put("settleTimeoutMs", it.settleTimeoutMs)
+                            .put("isSensitive", it.isSensitive)
+                    )
+                }
+            }
+            skillArr.put(
+                JSONObject()
+                    .put("skillId", s.skillId)
+                    .put("name", s.name)
+                    .put("intentPattern", s.intentPattern)
+                    .put("packageName", s.packageName)
+                    .put("slots", slots)
+                    .put("steps", steps)
+                    .put("successCount", s.successCount)
+                    .put("failCount", s.failCount)
+                    .put("enabled", s.enabled)
+                    .put("version", s.version)
+                    .put("createdAtMs", s.createdAtMs)
+            )
+        }
+        root.put("compiledSkills", skillArr)
+
+        val nodeArr = JSONArray()
+        bundle.uiNodes.forEach { n ->
+            nodeArr.put(
+                JSONObject()
+                    .put("nodeHash", n.nodeHash)
+                    .put("packageName", n.packageName)
+                    .put("activityHint", n.activityHint)
+                    .put("structuralSig", n.structuralSig)
+                    .put("anchorLabels", JSONArray(n.anchorLabels))
+                    .put("visitCount", n.visitCount)
+                    .put("lastSeenMs", n.lastSeenMs)
+            )
+        }
+        root.put("uiNodes", nodeArr)
+
+        val edgeArr = JSONArray()
+        bundle.uiEdges.filter { !it.isSensitive }.forEach { ed ->
+            edgeArr.put(
+                JSONObject()
+                    .put("edgeId", ed.edgeId)
+                    .put("packageName", ed.packageName)
+                    .put("fromNode", ed.fromNode)
+                    .put("toNode", ed.toNode)
+                    .put("actionKind", ed.actionKind)
+                    .put("targetSelector", ed.targetSelector)
+                    .put("successAlpha", ed.successAlpha)
+                    .put("failBeta", ed.failBeta)
+                    .put("avgLatencyMs", ed.avgLatencyMs)
+                    .put("lastUsedMs", ed.lastUsedMs)
+            )
+        }
+        root.put("uiEdges", edgeArr)
+
+        val variantArr = JSONArray()
+        bundle.promptVariants.forEach { v ->
+            variantArr.put(
+                JSONObject()
+                    .put("variantId", v.variantId)
+                    .put("parentId", v.parentId ?: JSONObject.NULL)
+                    .put("agentId", v.agentId)
+                    .put("instructions", v.instructions)
+                    .put("temperature", v.temperature?.toDouble() ?: JSONObject.NULL)
+                    .put("maxTokens", v.maxTokens ?: JSONObject.NULL)
+                    .put("baseConfigSnapshotJson", v.baseConfigSnapshotJson)
+                    .put("paretoActive", v.paretoActive)
+                    .put("status", v.status.name)
+                    .put("createdAtMs", v.createdAtMs)
+            )
+        }
+        root.put("promptVariants", variantArr)
+
         return root.toString(2)
     }
 
     fun decode(rawJson: String): Result<RoseBackupBundle> = runCatching {
         val root = JSONObject(rawJson.trim())
         val version = root.optInt("schemaVersion", -1)
-        if (version != SCHEMA_VERSION) {
-            throw IllegalArgumentException("Unsupported backup schemaVersion: $version (expected $SCHEMA_VERSION).")
+        if (version !in 1..SCHEMA_VERSION) {
+            throw IllegalArgumentException("Unsupported backup schemaVersion: $version (expected 1 or $SCHEMA_VERSION).")
         }
         val memories = buildList {
             val arr = root.optJSONArray("memories") ?: JSONArray()
@@ -249,6 +348,114 @@ object RoseBackupCodec {
                 )
             }
         }
+        val compiledSkills = buildList {
+            val arr = root.optJSONArray("compiledSkills") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("skillId").trim()
+                if (id.isBlank()) continue
+                val slotsArr = o.optJSONArray("slots") ?: JSONArray()
+                val slots = (0 until slotsArr.length()).mapNotNull { idx ->
+                    slotsArr.optJSONObject(idx)?.let { SkillSlot(it.optString("name"), it.optString("hint"), it.optString("example")) }
+                }
+                val stepsArr = o.optJSONArray("steps") ?: JSONArray()
+                val steps = (0 until stepsArr.length()).mapNotNull { idx ->
+                    stepsArr.optJSONObject(idx)?.let {
+                        SkillStep(
+                            stepIndex = it.optInt("stepIndex", idx),
+                            actionKind = it.optString("actionKind"),
+                            targetSelector = it.optString("targetSelector"),
+                            argTemplate = it.optString("argTemplate"),
+                            expectedFromNode = it.optString("expectedFromNode"),
+                            expectedToNode = it.optString("expectedToNode"),
+                            settleTimeoutMs = it.optLong("settleTimeoutMs", 900L),
+                            isSensitive = it.optBoolean("isSensitive", false)
+                        )
+                    }
+                }
+                add(
+                    CompiledSkill(
+                        skillId = id,
+                        name = o.optString("name", id),
+                        intentPattern = o.optString("intentPattern"),
+                        packageName = o.optString("packageName"),
+                        slots = slots,
+                        steps = steps,
+                        successCount = o.optInt("successCount", 0),
+                        failCount = o.optInt("failCount", 0),
+                        enabled = o.optBoolean("enabled", true),
+                        version = o.optInt("version", 1),
+                        createdAtMs = o.optLong("createdAtMs", 0L)
+                    )
+                )
+            }
+        }
+        val uiNodes = buildList {
+            val arr = root.optJSONArray("uiNodes") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val hash = o.optString("nodeHash").trim()
+                if (hash.isBlank()) continue
+                val anchorsArr = o.optJSONArray("anchorLabels") ?: JSONArray()
+                val anchors = (0 until anchorsArr.length()).mapNotNull { anchorsArr.optString(it).takeIf { s -> s.isNotBlank() } }
+                add(
+                    UiNode(
+                        nodeHash = hash,
+                        packageName = o.optString("packageName"),
+                        activityHint = o.optString("activityHint"),
+                        structuralSig = o.optString("structuralSig"),
+                        anchorLabels = anchors,
+                        visitCount = o.optInt("visitCount", 1),
+                        lastSeenMs = o.optLong("lastSeenMs", 0L)
+                    )
+                )
+            }
+        }
+        val uiEdges = buildList {
+            val arr = root.optJSONArray("uiEdges") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val eid = o.optString("edgeId").trim()
+                if (eid.isBlank()) continue
+                add(
+                    UiEdge(
+                        edgeId = eid,
+                        packageName = o.optString("packageName"),
+                        fromNode = o.optString("fromNode"),
+                        toNode = o.optString("toNode"),
+                        actionKind = o.optString("actionKind"),
+                        targetSelector = o.optString("targetSelector"),
+                        successAlpha = o.optDouble("successAlpha", 1.0),
+                        failBeta = o.optDouble("failBeta", 1.0),
+                        isSensitive = false,
+                        avgLatencyMs = o.optDouble("avgLatencyMs", 0.0),
+                        lastUsedMs = o.optLong("lastUsedMs", 0L)
+                    )
+                )
+            }
+        }
+        val promptVariants = buildList {
+            val arr = root.optJSONArray("promptVariants") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val vid = o.optString("variantId").trim()
+                if (vid.isBlank()) continue
+                add(
+                    PromptVariant(
+                        variantId = vid,
+                        parentId = if (o.isNull("parentId")) null else o.optString("parentId").takeIf { it.isNotBlank() },
+                        agentId = o.optString("agentId"),
+                        instructions = o.optString("instructions"),
+                        temperature = if (o.isNull("temperature")) null else o.optDouble("temperature").toFloat(),
+                        maxTokens = if (o.isNull("maxTokens")) null else o.optInt("maxTokens"),
+                        baseConfigSnapshotJson = o.optString("baseConfigSnapshotJson", "{}"),
+                        paretoActive = o.optBoolean("paretoActive", false),
+                        status = runCatching { VariantStatus.valueOf(o.optString("status")) }.getOrDefault(VariantStatus.CANDIDATE),
+                        createdAtMs = o.optLong("createdAtMs", 0L)
+                    )
+                )
+            }
+        }
         RoseBackupBundle(
             schemaVersion = version,
             exportedAtMs = root.optLong("exportedAtMs", System.currentTimeMillis()),
@@ -256,7 +463,11 @@ object RoseBackupCodec {
             learnedApps = learnedApps,
             lessons = lessons,
             users = users,
-            extensions = extensions
+            extensions = extensions,
+            compiledSkills = compiledSkills,
+            uiNodes = uiNodes,
+            uiEdges = uiEdges,
+            promptVariants = promptVariants
         )
     }
 }

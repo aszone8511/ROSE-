@@ -1,0 +1,100 @@
+name: ROSE Evolution Allowlist Guard
+
+# API-only inspection: NEVER checks out or executes untrusted PR code.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [main, master]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  evolution-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect changed files via GitHub API only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH_NAME: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          echo "Checking PR #${PR_NUMBER} (branch: ${BRANCH_NAME}) via API only..."
+          FILES_JSON=$(curl -sfL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100")
+
+          COUNT=$(echo "${FILES_JSON}" | jq 'length')
+          echo "Changed file count: ${COUNT}"
+
+          # Only enforce strict Tier-3 autonomous allowlist on rose-evo/* branches
+          # (human maintainer PRs still undergo normal build + lint CI).
+          if [[ "${BRANCH_NAME}" != rose-evo/* ]]; then
+            echo "Non-evolution branch (${BRANCH_NAME}); skipping Tier-3 narrow allowlist check."
+            exit 0
+          fi
+
+          if [ "${COUNT}" -eq 0 ] || [ "${COUNT}" -gt 3 ]; then
+            echo "FAIL: Autonomous PR must touch 1..3 files (got ${COUNT})."
+            exit 1
+          fi
+
+          FAIL=0
+          while IFS=$'\t' read -r FILENAME STATUS; do
+            echo "Inspecting: [${STATUS}] ${FILENAME}"
+            LOWER=$(echo "${FILENAME}" | tr '[:upper:]' '[:lower:]')
+
+            if [[ "${FILENAME}" == *".."* ]] || [[ "${FILENAME}" == /* ]] || [[ "${FILENAME}" == *\\* ]]; then
+              echo "FAIL: Unsafe path ${FILENAME}"
+              FAIL=1
+              continue
+            fi
+
+            if [[ "${STATUS}" == "removed" ]] || [[ "${STATUS}" == "renamed" ]]; then
+              echo "FAIL: Autonomous PRs cannot delete or rename files (${FILENAME})"
+              FAIL=1
+              continue
+            fi
+
+            if [[ "${FILENAME}" != *.kt ]] && [[ "${FILENAME}" != *.md ]]; then
+              echo "FAIL: Only .kt or .md files permitted (${FILENAME})"
+              FAIL=1
+              continue
+            fi
+
+            for DENY in security keyvault accessibilityservice otainstaller apkintegrity apkdownloader \
+                        githubevolution evolutionproposal evolutionallowlist gepapromptevolver \
+                        paretofrontier dryrunsandbox mainactivity lockscreenactivity \
+                        communicationpolicy extensionsengine androidtoolexecutor rosedatabasehelper \
+                        modelregistry build.gradle settings.gradle gradle.properties androidmanifest.xml .github/; do
+              if [[ "${LOWER}" == *"${DENY}"* ]]; then
+                echo "FAIL: Protected path matched '${DENY}': ${FILENAME}"
+                FAIL=1
+              fi
+            done
+
+            if [[ "${FILENAME}" == app/src/test/java/com/rose/os/evolution/* ]]; then
+              if [[ "${STATUS}" != "added" ]]; then
+                echo "FAIL: Existing test files may never be modified (${FILENAME})"
+                FAIL=1
+              fi
+            elif [[ "${FILENAME}" == app/src/main/java/com/rose/os/core/orchestrator/skills/* ]] || \
+                 [[ "${FILENAME}" == app/src/main/java/com/rose/os/core/prompts/* ]] || \
+                 [[ "${FILENAME}" == app/src/main/java/com/rose/os/core/proactive/* ]] || \
+                 [[ "${FILENAME}" == app/src/main/java/com/rose/os/core/ui/* ]]; then
+              echo "OK: Allowed path ${FILENAME}"
+            else
+              echo "FAIL: Path outside Tier-3 EvolutionAllowlist: ${FILENAME}"
+              FAIL=1
+            fi
+          done < <(echo "${FILES_JSON}" | jq -r '.[] | "\(.filename)\t\(.status)"')
+
+          if [ "${FAIL}" -ne 0 ]; then
+            echo "Evolution allowlist check FAILED."
+            exit 1
+          fi
+          echo "Evolution allowlist check PASSED."

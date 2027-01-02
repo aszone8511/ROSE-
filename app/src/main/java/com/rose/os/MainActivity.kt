@@ -92,6 +92,7 @@ import com.rose.os.ui.screens.HomeLauncherScreen
 import com.rose.os.ui.screens.MarketplaceScreen
 import com.rose.os.ui.screens.SetupAndVisionScreen
 import com.rose.os.ui.screens.UiChatEntry
+import com.rose.os.ui.screens.evolution.EvolutionLabScreen
 import com.rose.os.ui.screens.office.OfficeScreen
 import com.rose.os.ui.RoseMainViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -230,6 +231,7 @@ private fun RoseOsShell(
 
     var previewState by remember { mutableStateOf<Pair<String, String>?>(null) }
     var previewStatus by remember { mutableStateOf<String?>(null) }
+    var showEvolutionLab by remember { mutableStateOf(false) }
 
     var nextId by remember { mutableLongStateOf(2L) }
     var guestSessionStartId by remember { mutableLongStateOf(Long.MAX_VALUE) }
@@ -831,7 +833,8 @@ private fun RoseOsShell(
                                                 },
                                                 onDispatchDeptTask = { dept ->
                                                     handlePrompt("Share a concise status and top 3 practical ideas for ${dept.name}", forcedCore = dept.primaryCore)
-                                                }
+                                                },
+                                                onOpenEvolutionLab = { showEvolutionLab = true }
                                             )
                                             WorldSubTab.GALAXY -> GalaxyStructureScreen(
                                                 registry = app.registry,
@@ -889,7 +892,8 @@ private fun RoseOsShell(
                                     onToggleWakeService = onToggleVoiceService,
                                     onPreviewFile = { openPreviewForPath(it) },
                                     onSummarizeNotifications = { prompt -> handlePrompt(prompt, forcedCore = CoreAgentId.FRIDAY) },
-                                    onRunTermuxCommand = { cmd -> handlePrompt("termux: $cmd", forcedCore = CoreAgentId.FRIDAY) }
+                                    onRunTermuxCommand = { cmd -> handlePrompt("termux: $cmd", forcedCore = CoreAgentId.FRIDAY) },
+                                    onOpenEvolutionLab = { showEvolutionLab = true }
                                 )
                             }
                         }
@@ -1047,6 +1051,16 @@ private fun RoseOsShell(
                     }
                 },
                 statusNote = previewStatus
+            )
+        }
+
+        // Full-screen ROSE v10 GENESIS Evolution Lab Overlay
+        if (showEvolutionLab) {
+            EvolutionLabScreen(
+                app = app,
+                isGuestLocked = isGuestLocked,
+                onClose = { showEvolutionLab = false },
+                onRequestBiometric = onRequestBiometric
             )
         }
     }

@@ -46,7 +46,8 @@ fun OfficeScreen(
     onOpenStudioModels: () -> Unit,
     onPreviewFile: (String) -> Unit,
     onExportFile: (String) -> Unit,
-    onDispatchDeptTask: (DepartmentSpec) -> Unit
+    onDispatchDeptTask: (DepartmentSpec) -> Unit,
+    onOpenEvolutionLab: (() -> Unit)? = null
 ) {
     var section by remember { mutableStateOf(OfficeSection.PULSE) }
     val messages by app.messageBus.messagesFlow.collectAsState()
@@ -91,7 +92,8 @@ fun OfficeScreen(
                     connectedAccounts = accounts.count { it.enabled && it.lastHealthStatus != "NO_KEY" },
                     fallbackCount = routingLogs.count { it.isFallback },
                     docCount = if (isGuestLocked) 0 else workspaceFiles.size,
-                    activeTaskRunning = isBusy
+                    activeTaskRunning = isBusy,
+                    onOpenEvolutionLab = onOpenEvolutionLab
                 )
 
                 OfficeSection.DOCS -> OfficeProjectsDocsTab(

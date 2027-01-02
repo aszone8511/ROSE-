@@ -109,6 +109,10 @@ class RoseApplication : Application() {
         private set
     lateinit var dreamCycleEngine: com.rose.os.core.evolution.DreamCycleEngine
         private set
+    lateinit var githubEvolutionClient: com.rose.os.core.evolution.GitHubEvolutionClient
+        private set
+    lateinit var evolutionProposalManager: com.rose.os.core.evolution.EvolutionProposalManager
+        private set
 
     val transport = UrlConnectionTransport()
 
@@ -322,6 +326,13 @@ class RoseApplication : Application() {
                     dailyHttpAttemptCap = (vault.getString("dream_daily_http_cap", "12").toIntOrNull() ?: 12).coerceIn(2, 40)
                 )
             }
+        )
+        githubEvolutionClient = com.rose.os.core.evolution.GitHubEvolutionClient(transport)
+        evolutionProposalManager = com.rose.os.core.evolution.EvolutionProposalManager(
+            evolutionRepo = evolutionRepo,
+            githubClient = githubEvolutionClient,
+            repoSlugProvider = { vault.getString("github_evolution_repo", "aszone8511/ROSE-") },
+            patProvider = { vault.getSecret("github_evolution_pat") }
         )
 
         if (db.listUsers().isEmpty()) {

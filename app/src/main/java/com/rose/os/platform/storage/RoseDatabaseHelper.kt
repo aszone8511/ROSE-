@@ -686,13 +686,21 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         val apps = listLearnedApps().map { BackupLearnedApp(it.packageName, it.appLabel, it.knownElements, it.visitCount, it.lastUpdatedMs) }
         val lessons = listLessons(limit = 200)
         val users = listUsers()
+        val skills = runCatching { listCompiledSkills(limit = 150) }.getOrDefault(emptyList())
+        val nodes = runCatching { listUiNodes(limit = 500) }.getOrDefault(emptyList())
+        val edges = runCatching { listAllUiEdges(limit = 1000).filter { !it.isSensitive } }.getOrDefault(emptyList())
+        val variants = runCatching { listPromptVariants(limit = 100) }.getOrDefault(emptyList())
         return RoseBackupBundle(
             exportedAtMs = System.currentTimeMillis(),
             memories = memories,
             learnedApps = apps,
             lessons = lessons,
             users = users,
-            extensions = extensions
+            extensions = extensions,
+            compiledSkills = skills,
+            uiNodes = nodes,
+            uiEdges = edges,
+            promptVariants = variants
         )
     }
 
@@ -761,7 +769,11 @@ class RoseDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         if (bundle.extensions.isNotEmpty()) {
             saveExtensions(bundle.extensions)
         }
-        return "Merged $addedMemories new memories, ${bundle.learnedApps.size} app maps, ${bundle.lessons.size} lessons, ${bundle.users.size} profiles, ${bundle.extensions.size} extensions."
+        bundle.compiledSkills.forEach { runCatching { upsertCompiledSkill(it) } }
+        bundle.uiNodes.forEach { runCatching { upsertUiNode(it) } }
+        bundle.uiEdges.filter { !it.isSensitive }.forEach { runCatching { upsertUiEdge(it) } }
+        bundle.promptVariants.forEach { runCatching { upsertPromptVariant(it) } }
+        return "Merged $addedMemories memories, ${bundle.learnedApps.size} app maps, ${bundle.compiledSkills.size} skills, ${bundle.uiNodes.size} UI nodes, ${bundle.promptVariants.size} variants, ${bundle.extensions.size} extensions."
     }
 
     fun upsertProviderAccount(acct: com.rose.os.core.ai.ProviderAccount) {

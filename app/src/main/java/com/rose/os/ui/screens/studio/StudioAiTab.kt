@@ -17,9 +17,11 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -70,8 +72,47 @@ fun LazyListScope.studioAiTabContent(
     onStatusNote: (String) -> Unit,
     agentConfigs: Map<String, com.rose.os.core.ai.AgentModelConfig> = emptyMap(),
     expandedAgentId: String? = null,
-    onToggleAgentExpand: ((String) -> Unit)? = null
+    onToggleAgentExpand: ((String) -> Unit)? = null,
+    onOpenEvolutionLab: (() -> Unit)? = null
 ) {
+    if (onOpenEvolutionLab != null) {
+        item(key = "studio-evolution-lab-entry") {
+            GlassCard(
+                accent = RoseColors.NeuralViolet,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenEvolutionLab() }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Science, contentDescription = null, tint = RoseColors.NeuralViolet, modifier = Modifier.size(19.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                "EVOLUTION LAB · v10 GENESIS",
+                                color = RoseColors.NeuralViolet,
+                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.1.sp)
+                            )
+                            Text(
+                                "Scorecard · Skills · GEPA · Tier-3 PRs · OTA Updates",
+                                color = RoseColors.TextSecondary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Open Evolution Lab", tint = RoseColors.TextMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+
     item(key = "smart-connect-hero") {
         GlassCard(accent = RoseColors.FridayCyan, showBrackets = true, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
